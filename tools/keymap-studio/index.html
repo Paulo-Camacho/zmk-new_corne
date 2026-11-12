@@ -3,179 +3,193 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Corne Keymap Studio</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header>
-  <h1>Corne Keymap Studio</h1>
-  <button id="connect" class="primary">Connect</button>
-  <button id="disconnect" disabled>Disconnect</button>
-  <span id="device" class="status">not connected</span>
+<header class="topbar">
+  <h1><span class="mark" aria-hidden="true"></span>Corne Studio</h1>
+  <span id="device" class="device" data-state="off">Not connected</span>
   <span class="spacer"></span>
-  <span id="dirty" class="status"></span>
-  <button id="reload" disabled>Reload</button>
-  <button id="discard" class="danger" disabled>Discard</button>
-  <button id="save" class="primary" disabled>Save to flash</button>
+  <div id="dirty-group" class="group" hidden>
+    <span id="dirty" class="pill warn">Unsaved</span>
+    <button id="discard" class="ghost" disabled>Discard</button>
+    <button id="save" class="primary" disabled>Save to keyboard</button>
+  </div>
+  <button id="reload" class="ghost" title="Re-read the keymap from the keyboard" hidden disabled>Reload</button>
+  <button id="disconnect" class="ghost" hidden disabled>Disconnect</button>
+  <button id="connect" class="primary">Connect</button>
 </header>
+
 <main>
-  <aside>
-    <h2>Layers</h2>
-    <div id="layers" class="layer-list"><span class="empty">—</span></div>
-    <div class="layer-actions">
-      <button id="add-layer" disabled>Add</button>
-      <button id="rename-layer" disabled>Rename</button>
-      <button id="remove-layer" class="danger" disabled>Remove</button>
-      <button id="move-up" disabled>&uarr;</button>
-      <button id="move-down" disabled>&darr;</button>
+  <section class="stage">
+    <div class="stage-bar">
+      <div id="layers" class="tabs" role="tablist" aria-label="Layers"></div>
+      <span class="spacer"></span>
+      <select id="layout" title="Physical layout" aria-label="Physical layout" hidden disabled></select>
+      <details id="layer-menu" class="menu" hidden>
+        <summary title="Layer actions">Layer</summary>
+        <div class="menu-items">
+          <button id="add-layer" disabled>Add layer</button>
+          <button id="rename-layer" disabled>Rename&hellip;</button>
+          <button id="move-up" disabled>Move left</button>
+          <button id="move-down" disabled>Move right</button>
+          <button id="remove-layer" class="danger" disabled>Remove&hellip;</button>
+        </div>
+      </details>
+      <button id="typing-toggle" class="ghost" title="Light up keys as you press them" hidden>Test keys</button>
     </div>
-    <h2 style="margin-top:16px">Physical layout</h2>
-    <select id="layout" disabled></select>
-  </aside>
-  <section>
-    <div class="board-col">
-      <div id="board-empty" class="card board-empty">
-        <strong>No keyboard connected</strong>
-        <span>Plug the left half in over USB and press <em>Connect</em> to see the board.</span>
-      </div>
 
-      <div id="typing" class="card typing" hidden>
-        <div class="card-head">
-          <h2>Typing test</h2>
-          <span class="note">Keys you press light up on the board, so you can check a binding really works.</span>
-          <span class="spacer"></span>
-          <button id="typing-toggle">Start</button>
-        </div>
-        <div id="typing-readout" class="typing-readout">
-          <span class="empty">Press <em>Start</em>, then type on the keyboard.</span>
-        </div>
-      </div>
+    <div id="board-note" class="notice" hidden><strong></strong><span></span></div>
 
-      <div id="board-fit" class="board-fit" hidden>
-        <div class="case">
-          <div class="plate">
-            <div id="keyboard" class="keyboard"></div>
-          </div>
-        </div>
+    <div id="board-fit" class="board-fit">
+      <div class="case">
+        <div id="keyboard" class="keyboard"></div>
       </div>
+    </div>
 
-      <div class="card combos">
-        <div class="card-head">
-          <h2>Combos</h2>
-          <span id="combo-note" class="note">
-            Combos are read from <code>config/eyelash_corne.keymap</code>. The keyboard keeps old combos until
-            <strong>both halves</strong> are flashed with a new build.
-          </span>
-          <span class="spacer"></span>
-          <button id="combo-reload" type="button">Reload from file</button>
-          <button id="combo-new">New combo</button>
-        </div>
-        <div id="combo-list" class="combo-list"><span class="empty">Loading&hellip;</span></div>
-        <div id="combo-editor" hidden></div>
-      </div>
-
-      <div class="card apply">
-        <div class="card-head">
-          <h2>Build and flash firmware</h2>
-          <span class="note">
-            Use the current commit's build for firmware changes, or commit combo edits first.
-          </span>
-          <span class="spacer"></span>
-          <span id="repo-state" class="note"></span>
-        </div>
-        <ol id="apply-steps" class="steps">
-          <li data-step="commit">
-            <span class="dot"></span>
-            <div>
-              <strong>Commit &amp; push the keymap</strong>
-              <div class="step-detail" id="step-commit-detail">Only <code>config/eyelash_corne.keymap</code> is staged.</div>
-              <div class="step-actions">
-                <input id="commit-message" placeholder="Update combos via Keymap Studio">
-                <button id="do-commit">Commit &amp; push</button>
-                <button id="do-use-current" type="button">Use current commit's build</button>
-              </div>
-            </div>
-          </li>
-          <li data-step="build">
-            <span class="dot"></span>
-            <div>
-              <strong>CI build</strong>
-              <div class="step-detail" id="step-build-detail">Waiting for a pushed commit.</div>
-            </div>
-          </li>
-          <li data-step="reset-left">
-            <span class="dot"></span>
-            <div>
-              <strong>Clear saved settings (optional)</strong>
-              <div class="step-detail" id="step-reset-left-detail">
-                Only needed to wipe Studio layer overrides and Bluetooth bonds. To change or remove <em>combos</em> but keep keybinds, use <strong>Skip</strong> and flash normal firmware below.
-              </div>
-              <div class="step-actions">
-                <button id="do-reset-left" disabled>Flash settings reset (left)</button>
-                <button id="do-skip-reset" type="button" class="linkish">Skip — keep saved keybinds</button>
-                <button id="do-rpc-reset" type="button" title="USB only; wipes Studio keybind overrides, not combos">
-                  Reset saved keymap (USB)
-                </button>
-              </div>
-            </div>
-          </li>
-          <li data-step="reset-right">
-            <span class="dot"></span>
-            <div>
-              <strong>Clear saved settings — right half</strong>
-              <div class="step-detail" id="step-reset-right-detail">Plug in the right half, double-tap reset, then flash settings reset.</div>
-              <div class="step-actions">
-                <button id="do-reset-right" disabled>Flash settings reset</button>
-              </div>
-            </div>
-          </li>
-          <li data-step="flash-left">
-            <span class="dot"></span>
-            <div>
-              <strong>Flash the left half</strong>
-              <div class="step-detail" id="step-flash-left-detail">Double-tap reset on the left half (studio firmware).</div>
-              <div class="step-actions">
-                <button id="do-flash-left" disabled>Flash left</button>
-              </div>
-            </div>
-          </li>
-          <li data-step="flash-right">
-            <span class="dot"></span>
-            <div>
-              <strong>Flash the right half</strong>
-              <div class="step-detail" id="step-flash-right-detail">
-                Combos on N/M/, etc. live on the right — flash this half too or old combos may still work.
-              </div>
-              <div class="step-actions">
-                <button id="do-flash-right" disabled>Flash right</button>
-              </div>
-            </div>
-          </li>
-        </ol>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h2>Binding reference</h2>
-          <span class="note">
-            A binding is <code>&amp;behavior</code> plus its parameters &mdash;
-            <code>&amp;kp ESCAPE</code> presses Escape, <code>&amp;mo 1</code> holds layer 1.
-          </span>
-          <span class="spacer"></span>
-          <button id="sheet-toggle">Show</button>
-        </div>
-        <div id="binding-sheet" hidden></div>
-      </div>
-
-      <datalist id="binding-options"></datalist>
+    <div id="typing" class="typing" hidden>
+      <div id="typing-readout" class="typing-readout"></div>
     </div>
   </section>
-  <div class="inspector">
-    <h2>Key</h2>
-    <div id="inspector"><span class="empty">Select a key.</span></div>
-    <div id="log" class="log"></div>
-  </div>
+
+  <aside class="inspector" aria-label="Key editor">
+    <div id="inspector"></div>
+  </aside>
+
+  <section class="panels">
+    <nav class="seg" role="tablist" aria-label="Sections">
+      <button data-panel="combos" class="active" role="tab">Combos <span id="combo-count" class="count"></span></button>
+      <button data-panel="firmware" role="tab">Firmware <span id="firmware-badge" class="badge" hidden></span></button>
+      <button data-panel="reference" role="tab">Reference</button>
+    </nav>
+
+    <div id="panel-combos" class="panel">
+      <div class="panel-head">
+        <span id="combo-note" class="note">
+          Stored in <code>config/eyelash_corne.keymap</code>. Changes reach the keyboard after a build and flash.
+        </span>
+        <span class="spacer"></span>
+        <button id="combo-reload" type="button" class="ghost" title="Re-read the keymap file from disk">Reload</button>
+        <button id="combo-new">New combo</button>
+      </div>
+      <div id="combo-list" class="combo-list"><span class="empty">Loading&hellip;</span></div>
+      <div id="combo-editor" hidden></div>
+    </div>
+
+    <div id="panel-firmware" class="panel" hidden>
+      <div class="panel-head">
+        <span class="note">Commit, build on GitHub Actions, then flash each half.</span>
+        <span class="spacer"></span>
+        <span id="repo-state" class="note"></span>
+      </div>
+      <ol id="apply-steps" class="steps">
+        <li data-step="commit">
+          <span class="dot"></span>
+          <div class="step-body">
+            <strong>Commit &amp; push</strong>
+            <div class="step-detail" id="step-commit-detail">Only <code>config/eyelash_corne.keymap</code> is staged.</div>
+            <div class="step-actions">
+              <input id="commit-message" placeholder="Update combos via Keymap Studio" aria-label="Commit message">
+              <button id="do-commit" class="primary" disabled>Commit &amp; push</button>
+              <button id="do-use-current" type="button" title="Skip the commit and use the build of the commit already pushed">Use latest build</button>
+            </div>
+          </div>
+        </li>
+        <li data-step="build">
+          <span class="dot"></span>
+          <div class="step-body">
+            <strong>Build</strong>
+            <div class="step-detail" id="step-build-detail">Waiting for a pushed commit.</div>
+          </div>
+        </li>
+        <li data-step="reset-left">
+          <span class="dot"></span>
+          <div class="step-body">
+            <strong>Clear saved settings &mdash; left <span class="opt">optional</span></strong>
+            <div class="step-detail" id="step-reset-left-detail">
+              Wipes Studio key overrides and Bluetooth bonds. Not needed for combo changes &mdash; skip to keep your keybinds.
+            </div>
+            <div class="step-actions">
+              <button id="do-skip-reset" type="button" disabled>Skip</button>
+              <button id="do-reset-left" disabled>Flash settings reset</button>
+              <button id="do-rpc-reset" type="button" class="ghost" title="Over USB: wipes Studio keybind overrides only, not combos">Reset saved keymap over USB</button>
+            </div>
+          </div>
+        </li>
+        <li data-step="reset-right">
+          <span class="dot"></span>
+          <div class="step-body">
+            <strong>Clear saved settings &mdash; right <span class="opt">optional</span></strong>
+            <div class="step-detail" id="step-reset-right-detail">Plug in the right half, double-tap reset, then flash settings reset.</div>
+            <div class="step-actions">
+              <button id="do-reset-right" disabled>Flash settings reset</button>
+            </div>
+          </div>
+        </li>
+        <li data-step="flash-left">
+          <span class="dot"></span>
+          <div class="step-body">
+            <strong>Flash left half</strong>
+            <div class="step-detail" id="step-flash-left-detail">Double-tap reset on the left half (studio firmware).</div>
+            <div class="step-actions">
+              <button id="do-flash-left" disabled>Flash left</button>
+            </div>
+          </div>
+        </li>
+        <li data-step="flash-right">
+          <span class="dot"></span>
+          <div class="step-body">
+            <strong>Flash right half</strong>
+            <div class="step-detail" id="step-flash-right-detail">
+              Combos on N/M/, etc. live on the right &mdash; flash this half too or old combos may still work.
+            </div>
+            <div class="step-actions">
+              <button id="do-flash-right" disabled>Flash right</button>
+            </div>
+          </div>
+        </li>
+      </ol>
+    </div>
+
+    <div id="panel-reference" class="panel" hidden>
+      <div class="panel-head">
+        <span class="note">
+          A binding is <code>&amp;behavior</code> plus its parameters &mdash;
+          <code>&amp;kp ESCAPE</code> presses Escape, <code>&amp;mo 1</code> holds layer 1.
+        </span>
+        <span class="spacer"></span>
+        <input id="sheet-filter" type="search" placeholder="Filter&hellip;" aria-label="Filter bindings">
+      </div>
+      <div id="binding-sheet"></div>
+    </div>
+
+    <datalist id="binding-options"></datalist>
+  </section>
 </main>
+
+<footer class="statusbar">
+  <button id="log-toggle" class="status-line" title="Show activity log" aria-expanded="false">
+    <span id="status-text">Ready</span>
+  </button>
+  <div id="log" class="log" hidden></div>
+</footer>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<dialog id="dialog" class="dialog">
+  <form method="dialog">
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-body"></p>
+    <input id="dialog-input" hidden autocomplete="off">
+    <div class="dialog-actions">
+      <button value="cancel" id="dialog-cancel" type="button">Cancel</button>
+      <button value="ok" id="dialog-ok" class="primary">OK</button>
+    </div>
+  </form>
+</dialog>
+
 <script type="module" src="app.js"></script>
 </body>
 </html>

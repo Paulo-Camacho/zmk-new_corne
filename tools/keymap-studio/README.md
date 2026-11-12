@@ -2,7 +2,7 @@
 
 A local, zero-dependency client for editing this keyboard's keymap over USB while
 it is plugged in. Changes take effect on the next keypress; nothing is written to
-flash until you press **Save to flash**.
+flash until you press **Save to keyboard**.
 
 No `npm install`, no bundler, no `node_modules`, and nothing is fetched at runtime —
 consistent with the vendoring policy in [VENDOR.md](../../VENDOR.md).
@@ -78,10 +78,20 @@ answers, so if the first choice times out, try the other).
 
 Then:
 
-- Pick a layer in the left sidebar, click a key, choose a behavior and its parameters, **Apply to keyboard**.
-- The header shows **unsaved changes** while the device holds edits in RAM.
-- **Save to flash** persists them; **Discard** reverts to what is in flash.
-- Layers can be added, renamed, reordered and removed from the sidebar.
+- Pick a layer from the tabs above the board, click a key, choose a behavior and
+  its parameters in the panel on the right, then **Apply**.
+- The top bar shows **Unsaved** while the device holds edits in RAM.
+- **Save to keyboard** persists them to flash; **Discard** reverts to what is in flash.
+- Layers can be added, renamed, reordered and removed from the **Layer** menu.
+- Without a keyboard the board shows the static base layout from the repo, which
+  is all the Combos and Firmware tabs need.
+- Results appear as a short toast; the full activity log opens from the status
+  bar at the bottom.
+
+Below the board, three tabs: **Combos**, **Firmware** (commit, build, flash) and
+**Reference** (binding syntax). A dot on the Firmware tab means something there
+needs attention: uncommitted keymap changes, a build running, firmware ready to
+flash, or a failed build.
 
 ## Combos
 
@@ -97,8 +107,8 @@ every other edit in this tool, which is live.
   (numbered in press order) and fill in the binding, e.g. `&kp ESCAPE`. You do
   **not** need USB for this: **New combo** shows a static Eyelash Corne layout from
   the repo, and you can type positions manually (e.g. `23 24`) if you prefer.
-- **Binding reference** lists every standard ZMK binding with its parameters and
-  an example, tags which ones the connected firmware reports and which your keymap
+- The **Reference** tab lists every standard ZMK binding with its parameters and
+  an example, filters as you type, tags which ones the connected firmware reports and which your keymap
   already uses, and adds the custom behaviors your keymap declares (`&rsr_vol`,
   `&rsr_trans`). **Use** drops one into the binding field.
 - Leaving every layer unticked means the combo is active on all layers, which is
@@ -116,7 +126,7 @@ into it and rebuild, or a later `settings_reset` flash will silently undo your w
 
 ## Typing test
 
-**Start** in the Typing test strip listens to the browser's keyboard events —
+**Test keys** (above the board, while connected) listens to the browser's keyboard events —
 which is exactly what the keyboard is sending as a HID device — and lights up the
 matching keys on the board, with a readout of the last ten presses and the
 positions they landed on. Keystrokes are swallowed while it runs, so nothing types
@@ -130,14 +140,17 @@ keyboard actually types.
 
 ## Applying combos
 
-Because combos are compiled in, the **Apply to keyboard** panel runs the whole
+Because combos are compiled in, the **Firmware** tab runs the whole
 pipeline from the page:
 
 1. **Commit & push** — stages *only* `config/eyelash_corne.keymap`, commits it with
    your message, and pushes the current branch. Other modified files are never
    swept in. Pushing `main` is blocked by a repository ruleset, so work on a branch.
+   If the keymap is clean but local commits were never pushed, the same button
+   becomes **Push**, since GitHub can only build what it has.
 2. **CI build** — polls GitHub Actions every 10s for the build of that exact commit
-   and reports success, failure or a link to the run.
+   and reports success, failure or a link to the run. After a failure,
+   **Check again** re-reads the same commit (e.g. once you re-run the job).
 ### Remove all combos but keep keybinds
 
 Combos exist only in the compiled firmware (`combos { … }` in the keymap file), not
@@ -146,7 +159,7 @@ in the Studio settings partition. To wipe combos and leave layer bindings alone:
 1. In the Combos panel, delete every combo (or remove the whole `combos` node in the
    file) and save.
 2. **Commit & push**, wait for CI.
-3. On the apply steps, click **Skip — keep saved keybinds** (do **not** flash
+3. On the Firmware steps, click **Skip** (do **not** flash
    `settings_reset`).
 4. **Flash left** and **Flash right** from that build.
 
@@ -164,7 +177,7 @@ Your USB/Studio keybind overrides stay in flash; only combo behavior changes.
    (`eyelash_corne_right … .uf2`). **Required for combo changes** on keys like N, M,
    ,, . — the old left-only flash left stale combos on the right half.
 
-**Reset saved keymap (USB)** (optional, while connected) calls the Studio RPC that
+**Reset saved keymap over USB** (optional, while connected) calls the Studio RPC that
 drops only keymap overrides in flash. It is **not** a substitute for flashing
 `settings_reset` on both halves when you want a clean slate.
 
@@ -172,13 +185,13 @@ Needs `git` and an authenticated `gh` CLI.
 
 ## Flashing a firmware change already pushed to GitHub
 
-The **Build and flash firmware** panel can also use the CI build of the current
+The **Firmware** tab can also use the CI build of the current
 commit without making another keymap commit. This is the path for changes such as
 the left-half battery reporting settings:
 
 1. Start the local app with `tools/keymap-studio/serve.sh` and open
    `http://localhost:8181/` in a browser.
-2. Click **Use current commit's build**. The app selects the GitHub Actions run
+2. Open the **Firmware** tab and click **Use latest build**. The app selects the GitHub Actions run
    for that exact pushed commit and waits for a successful build.
 3. Connect the **left** half over USB and double-tap its reset button. When the
    `NICENANO` bootloader drive appears, click **Flash left** and confirm that the

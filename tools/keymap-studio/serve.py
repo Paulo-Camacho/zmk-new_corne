@@ -12,6 +12,7 @@ to the loopback interface.
 """
 
 import argparse
+import errno
 import getpass
 import json
 import os
@@ -94,6 +95,22 @@ def write_uf2(source, dest):
         shutil.copyfileobj(src, out)
         out.flush()
         os.fsync(out.fileno())
+
+
+def unpushed_count(branch):
+    """Commits on HEAD that GitHub has not seen, so no CI build can exist.
+
+    A branch that was never pushed has no origin/<branch> to compare with;
+    asking git about it fails, which used to read as "nothing unpushed" and
+    left the page waiting forever for a build of a commit GitHub never got.
+    Without an upstream, count what no origin branch contains instead.
+    """
+    has_upstream, _, _ = run(["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"])
+    if has_upstream:
+        ok, out, _ = run(["git", "rev-list", "--count", f"origin/{branch}..HEAD"])
+    else:
+        ok, out, _ = run(["git", "rev-list", "--count", "HEAD", "--not", "--remotes=origin"])
+    return int(out) if ok and out.isdigit() else 0
 
 
 class StudioHandler(SimpleHTTPRequestHandler):
@@ -189,13 +206,12 @@ class StudioHandler(SimpleHTTPRequestHandler):
         _, head, _ = run(["git", "rev-parse", "HEAD"])
         _, changed, _ = run(["git", "status", "--porcelain", "--", str(KEYMAP)])
         _, worktree_changed, _ = run(["git", "status", "--porcelain"])
-        _, unpushed, _ = run(["git", "rev-list", "--count", f"origin/{branch}..HEAD"])
         self._json(200, {
             "branch": branch,
             "head": head,
             "keymapDirty": bool(changed),
             "worktreeDirty": bool(worktree_changed),
-            "unpushed": int(unpushed) if unpushed.isdigit() else 0,
+            "unpushed": unpushed_count(branch),
             "bootloader": str(bootloader_volume() or ""),
         })
 
@@ -218,13 +234,16 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
         staged_ok, _, _ = run(["git", "diff", "--cached", "--quiet", "--", str(KEYMAP)])
         if staged_ok:
-            self._json(400, {"error": "no keymap changes to commit"})
-            return
-
-        ok, out, err = run(["git", "commit", "-m", message, "--", str(KEYMAP)])
-        if not ok:
-            self._json(500, {"error": f"git commit failed: {err or out}"})
-            return
+            # Nothing new to commit is fine when earlier commits still need to
+            # reach GitHub: push those, so there is a build to wait for.
+            if unpushed_count(branch) == 0:
+                self._json(400, {"error": "no keymap changes to commit"})
+                return
+        else:
+            ok, out, err = run(["git", "commit", "-m", message, "--", str(KEYMAP)])
+            if not ok:
+                self._json(500, {"error": f"git commit failed: {err or out}"})
+                return
 
         ok, out, err = run(["git", "push", "origin", f"HEAD:{branch}"], timeout=180)
         if not ok:
@@ -351,8 +370,19 @@ def main():
     args = parser.parse_args()
     port = args.port
     handler = partial(StudioHandler, directory=str(HERE))
-    server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     url = f"http://localhost:{port}/"
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        # Almost always a copy of this server left running in another terminal.
+        print(f"Port {port} is already in use, probably by another Keymap Studio: {url}")
+        print(f"Stop it with:  lsof -ti tcp:{port} | xargs kill")
+        print(f"Or pick another port:  {Path(sys.argv[0]).name} {port + 1}")
+        if args.open_browser:
+            webbrowser.open(url)
+        sys.exit(1)
     print(f"Corne Keymap Studio: {url}")
     print(f"combos file: {KEYMAP}")
     if args.open_browser:

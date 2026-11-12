@@ -28,22 +28,114 @@ const state = {
   combos: [],
   comboSelected: null,
   comboDraft: null,
+  comboError: "",
   usedBindings: new Set(),
   localBehaviors: [],
   typing: false,
+  connecting: false,
+  locked: false,
   pressed: new Set(),
   recentKeys: [],
+  deviceName: "",
 };
 
 // --- logging --------------------------------------------------------------
 
+// Everything lands in the activity log behind the status bar. Outcomes the
+// user is waiting on ("ok", "error") also surface as a toast, so nothing
+// important hides in a panel that happens to be closed.
 function log(msg, kind = "") {
+  const text = String(msg);
   const line = document.createElement("div");
-  line.textContent = `${new Date().toLocaleTimeString()}  ${msg}`;
-  if (kind) line.style.color = kind === "error" ? "var(--danger)" : "var(--accent-ink)";
+  line.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
+  if (kind) line.className = kind;
   $("log").prepend(line);
   while ($("log").childElementCount > 80) $("log").lastElementChild.remove();
+
+  $("status-text").textContent = text;
+  $("log-toggle").className = `status-line${kind ? ` ${kind}` : ""}`;
+  if (kind) toast(text, kind);
 }
+
+function toast(text, kind) {
+  const host = $("toasts");
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = text.charAt(0).toUpperCase() + text.slice(1);
+  if (kind === "error") el.setAttribute("role", "alert");
+  const dismiss = () => {
+    el.classList.add("leaving");
+    setTimeout(() => el.remove(), 220);
+  };
+  el.addEventListener("click", dismiss);
+  setTimeout(dismiss, kind === "error" ? 9000 : 4000);
+  host.append(el);
+  while (host.childElementCount > 3) host.firstElementChild.remove();
+}
+
+$("log-toggle").addEventListener("click", () => {
+  const open = $("log").hidden;
+  $("log").hidden = !open;
+  $("log-toggle").setAttribute("aria-expanded", String(open));
+});
+
+// --- dialogs --------------------------------------------------------------
+//
+// In-page replacements for confirm() and prompt(): same blocking question,
+// but styled, labelled with the action, and not suppressible by the browser.
+
+// Resolves the question that is currently open. Answers are delivered straight
+// from the controls rather than from the dialog's `close` event, which the
+// browser may dispatch late enough for two questions to share one answer.
+let settleDialog = null;
+
+function openDialog({ title, body = "", confirmLabel = "OK", danger = false, input = null }) {
+  const dialog = $("dialog");
+  const dismissed = input === null ? false : null;
+  // A second question while one is open would orphan the first promise.
+  if (settleDialog) return Promise.resolve(dismissed);
+
+  $("dialog-title").textContent = title;
+  $("dialog-body").textContent = body;
+  $("dialog-body").hidden = !body;
+  const field = $("dialog-input");
+  field.hidden = input === null;
+  field.value = input?.value ?? "";
+  field.placeholder = input?.placeholder ?? "";
+  if (input?.maxLength) field.maxLength = input.maxLength;
+  else field.removeAttribute("maxlength");
+  const ok = $("dialog-ok");
+  ok.textContent = confirmLabel;
+  ok.className = `primary${danger ? " danger" : ""}`;
+
+  return new Promise((resolve) => {
+    settleDialog = (accepted) => {
+      settleDialog = null;
+      if (dialog.open) dialog.close();
+      resolve(accepted ? (input === null ? true : field.value) : dismissed);
+    };
+    dialog.showModal();
+    if (input !== null) field.select();
+    else ok.focus();
+  });
+}
+
+$("dialog-cancel").addEventListener("click", () => settleDialog?.(false));
+// Enter in the text field and the confirm button both submit the form.
+$("dialog").querySelector("form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  settleDialog?.(true);
+});
+// Escape is a "no". So is the dialog being closed from outside, but a late
+// `close` from the previous question must not answer the one open now.
+$("dialog").addEventListener("cancel", () => settleDialog?.(false));
+$("dialog").addEventListener("close", () => {
+  if (!$("dialog").open) settleDialog?.(false);
+});
+
+const confirmDialog = (title, body, options = {}) => openDialog({ title, body, ...options });
+const promptDialog = (title, options = {}) =>
+  openDialog({ title, input: { value: options.value ?? "", ...options }, confirmLabel: options.confirmLabel ?? "Save" });
 
 // --- protocol helpers -----------------------------------------------------
 
@@ -84,10 +176,10 @@ async function refreshDirty() {
 
 function setDirty(dirty) {
   state.dirty = dirty;
-  $("dirty").textContent = dirty ? "unsaved changes" : "";
-  $("dirty").className = `status${dirty ? " unsaved" : ""}`;
-  $("save").disabled = !client.connected || !dirty;
-  $("discard").disabled = !client.connected || !dirty;
+  const show = client.connected && dirty;
+  $("dirty-group").hidden = !show;
+  $("save").disabled = !show;
+  $("discard").disabled = !show;
 }
 
 async function loadAll() {
@@ -196,29 +288,47 @@ function renderLayers() {
   const host = $("layers");
   host.textContent = "";
   const layers = state.keymap?.layers ?? [];
+  const connected = client.connected;
+  const editable = connected && layers.length > 0;
+
+  $("layer-menu").hidden = !editable;
+  if (!editable) $("layer-menu").open = false;
+  $("add-layer").disabled = !editable || (state.keymap?.availableLayers ?? 0) === 0;
+  $("rename-layer").disabled = !editable;
+  $("remove-layer").disabled = !editable || layers.length <= 1;
+  $("move-up").disabled = !editable || state.layerIndex === 0;
+  $("move-down").disabled = !editable || state.layerIndex >= layers.length - 1;
+
   if (!layers.length) {
-    host.innerHTML = '<span class="empty">—</span>';
+    const hint = document.createElement("span");
+    hint.className = "stage-hint";
+    hint.textContent = connected
+      ? "No layers loaded."
+      : "Base layout from the keymap file — connect to edit keys. Combos work offline.";
+    host.append(hint);
     return;
   }
+
   layers.forEach((layer, index) => {
-    const row = document.createElement("div");
-    row.className = `layer-row${index === state.layerIndex ? " active" : ""}`;
-    row.innerHTML = `<span class="idx">${index}</span><span class="name"></span>`;
-    row.querySelector(".name").textContent = layer.name || `Layer ${index}`;
-    row.addEventListener("click", () => {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = `layer-tab${index === state.layerIndex ? " active" : ""}`;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(index === state.layerIndex));
+    tab.append(
+      Object.assign(document.createElement("span"), { className: "idx", textContent: String(index) }),
+      Object.assign(document.createElement("span"), { textContent: layer.name || `Layer ${index}` }),
+    );
+    tab.addEventListener("click", () => {
+      if (index === state.layerIndex) return;
       state.layerIndex = index;
       state.keyPosition = null;
+      // Held keys were matched against the old layer's bindings.
+      state.pressed.clear();
       renderAll();
     });
-    host.append(row);
+    host.append(tab);
   });
-
-  const connected = client.connected;
-  $("add-layer").disabled = !connected || (state.keymap?.availableLayers ?? 0) === 0;
-  $("rename-layer").disabled = !connected;
-  $("remove-layer").disabled = !connected || layers.length <= 1;
-  $("move-up").disabled = !connected || state.layerIndex === 0;
-  $("move-down").disabled = !connected || state.layerIndex >= layers.length - 1;
 }
 
 function renderLayoutSelect() {
@@ -232,11 +342,14 @@ function renderLayoutSelect() {
     option.selected = layout === activeLayout();
     select.append(option);
   });
-  select.disabled = !client.connected || layouts.length < 2;
+  // One layout is the normal case; a picker with a single entry is just noise.
+  const choosable = client.connected && layouts.length >= 2;
+  select.disabled = !choosable;
+  select.hidden = !choosable;
 }
 
 const UNIT = 0.58; // px per 1/100 key unit, i.e. 58px per 1u key
-const MAX_SCALE = 2.4;
+const MAX_SCALE = 1.5;
 
 // Corner positions of one key after its own rotation, so rotated thumb keys
 // are inside the measured board instead of hanging off the plate.
@@ -279,17 +392,16 @@ function boardBounds(keys) {
 function fitBoard() {
   const fit = document.querySelector(".board-fit");
   const box = document.querySelector(".case");
-  const column = document.querySelector("section");
-  if (!fit || !box || !box.offsetWidth) return;
+  const column = document.querySelector(".stage");
+  if (!fit || !box || !box.offsetWidth || !column.clientWidth) return;
 
   box.style.transform = "none";
-  // Fit both ways, so a short wide window does not scale the board off-screen.
-  const availableWidth = column.clientWidth - 40;
-  const availableHeight = column.clientHeight - 40;
+  // Width decides; the height cap only stops a very wide window from giving
+  // the whole screen to the board.
   const scale = Math.min(
     MAX_SCALE,
-    availableWidth / box.offsetWidth,
-    availableHeight / box.offsetHeight,
+    column.clientWidth / box.offsetWidth,
+    Math.max(240, window.innerHeight * 0.62) / box.offsetHeight,
   );
   box.style.transform = `scale(${scale})`;
   fit.style.width = `${box.offsetWidth * scale}px`;
@@ -314,30 +426,25 @@ function comboLayerEntries() {
   }));
 }
 
-// Board for combo picking works from the static file layout; layer edits need USB.
+// The board is always drawn. Live layers come over USB; without them the
+// static file layout stands in, which is all combo picking needs.
 function resolveBoard() {
   const rpcLayout = activeLayout();
   const rpcLayer = state.keymap?.layers[state.layerIndex];
   if (rpcLayout && rpcLayer) {
     return { layout: rpcLayout, rpcLayer, staticOnly: false };
   }
-  if (state.comboDraft) {
-    return { layout: staticEyelashLayout(), rpcLayer: null, staticOnly: true };
-  }
-  return null;
+  return { layout: staticEyelashLayout(), rpcLayer: null, staticOnly: true };
 }
 
+// Why a connected keyboard is still showing the static board, or null when
+// there is nothing to explain.
 function boardGapText() {
-  if (state.comboDraft && !client.connected) {
+  if (!client.connected || state.connecting) return null;
+  if (state.locked) {
     return [
-      "Combo editor — static layout",
-      "Click keys below to pick positions. Connect over USB to edit layer bindings live.",
-    ];
-  }
-  if (!client.connected) {
-    return [
-      "No keyboard connected",
-      "Press New combo to pick key positions here, or Connect to edit layers live.",
+      "Keyboard is locked",
+      "Press the Studio unlock key on the keyboard (top-left of the Fn layer); the keymap loads by itself once it unlocks.",
     ];
   }
   if (!activeLayout()) {
@@ -349,35 +456,33 @@ function boardGapText() {
   if (!state.keymap?.layers?.length) {
     return ["Connected, but no keymap", "The keyboard reported no layers. Press Reload."];
   }
-  return [
-    "Layer is empty",
-    `Layer ${state.layerIndex} has no bindings to draw. Pick another layer on the left.`,
-  ];
+  return null;
 }
 
 function renderKeyboard() {
   const host = $("keyboard");
   host.textContent = "";
   const board = resolveBoard();
-  const layout = board?.layout;
-  const layer = board?.rpcLayer;
-  const staticLabels = board?.staticOnly ?? false;
+  const layout = board.layout;
+  const layer = board.rpcLayer;
+  const staticLabels = board.staticOnly;
 
-  // With nothing to draw, the empty case reads as a stray icon; hide it and
-  // say what is missing instead.
-  const hasBoard = Boolean(board);
-  $("board-fit").hidden = !hasBoard;
-  $("board-empty").hidden = hasBoard;
-  $("typing").hidden = !hasBoard || staticLabels;
-  if (!hasBoard) {
-    const [title, detail] = boardGapText();
-    const empty = $("board-empty");
-    empty.querySelector("strong").textContent = title;
-    empty.querySelector("span").textContent = detail;
-    host.style.width = "0px";
-    host.style.height = "0px";
-    return;
+  const gap = staticLabels ? boardGapText() : null;
+  const note = $("board-note");
+  note.hidden = !gap;
+  if (gap) {
+    note.querySelector("strong").textContent = gap[0];
+    note.querySelector("span").textContent = gap[1];
   }
+
+  // The typing test matches HID usages against live bindings, so it has
+  // nothing to work with on the static board.
+  $("typing-toggle").hidden = staticLabels;
+  if (staticLabels && state.typing) setTyping(false);
+
+  // Static keys only do something while a combo is picking positions.
+  host.classList.toggle("inert", staticLabels && !state.comboDraft);
+  host.classList.toggle("picking", Boolean(state.comboDraft));
 
   const bounds = boardBounds(layout.keys);
 
@@ -445,7 +550,8 @@ function renderKeyboard() {
         toggleDraftPosition(position);
         return;
       }
-      state.keyPosition = position;
+      if (staticLabels) return; // nothing to rebind without a live layer
+      state.keyPosition = position === state.keyPosition ? null : position;
       renderKeyboard();
       renderInspector();
     });
@@ -482,7 +588,7 @@ function paramControl(descs, current, labelText) {
 
     const filter = document.createElement("input");
     filter.type = "search";
-    filter.placeholder = "filter keys… (try \u201cmedia\u201d, \u201cvolume\u201d, \u201carrow\u201d)";
+    filter.placeholder = "Search keys\u2026 media, volume, arrow";
     filter.className = "filter";
     wrap.append(filter);
 
@@ -550,7 +656,7 @@ function paramControl(descs, current, labelText) {
     const modsField = document.createElement("div");
     modsField.className = "field mods-field";
     const modsLabel = document.createElement("label");
-    modsLabel.textContent = "Held with — wraps the key, e.g. LCTL(A)";
+    modsLabel.textContent = "Held with";
     modsField.append(modsLabel);
 
     const modsBox = document.createElement("div");
@@ -598,7 +704,17 @@ function paramControl(descs, current, labelText) {
     for (const [input] of boxes) input.addEventListener("change", update);
     update();
 
-    return { element: wrap, getValue: value };
+    // A listbox does not scroll to its own selection; without this the
+    // current key sits somewhere below the fold of a 300-entry list.
+    const reveal = () => {
+      const chosen = select.selectedOptions[0];
+      if (!chosen) return;
+      const box = select.getBoundingClientRect();
+      const row = chosen.getBoundingClientRect();
+      select.scrollTop += row.top - box.top - (box.height - row.height) / 2;
+    };
+
+    return { element: wrap, getValue: value, reveal };
   }
 
   if (slotHas(descs, "layerId")) {
@@ -648,15 +764,55 @@ function renderInspector() {
 
   const layer = state.keymap?.layers[state.layerIndex];
   if (!layer || state.keyPosition === null) {
-    host.innerHTML = '<span class="empty">Select a key.</span>';
+    const empty = document.createElement("div");
+    empty.className = "insp-empty";
+    const say = (title, detail) => {
+      empty.append(
+        Object.assign(document.createElement("strong"), { textContent: title }),
+        Object.assign(document.createElement("span"), { textContent: detail }),
+      );
+    };
+    if (state.comboDraft) {
+      say("Editing a combo", "Click keys on the board to add or remove them from the combo.");
+    } else if (!client.connected) {
+      say("Edit keys live", "Plug the left half in over USB, then connect. Changes apply instantly — no build needed.");
+      const connect = document.createElement("button");
+      connect.className = "primary";
+      connect.textContent = "Connect";
+      connect.addEventListener("click", () => $("connect").click());
+      empty.append(connect);
+    } else if (!layer) {
+      say("Nothing to edit yet", "The keymap has not loaded from the keyboard.");
+    } else {
+      say("Select a key", "Click any key on the board to change what it does.");
+    }
+    host.append(empty);
     return;
   }
 
   const binding = layer.bindings[state.keyPosition] ?? { behaviorId: 0, param1: 0, param2: 0 };
 
+  const current = bindingLabel(binding);
   const header = document.createElement("div");
-  header.className = "field";
-  header.innerHTML = `<label>Layer ${state.layerIndex} &middot; position ${state.keyPosition}</label>`;
+  header.className = "insp-head";
+  const cap = document.createElement("div");
+  cap.className = `insp-cap${current.main.length > 4 ? " long" : current.main.length > 2 ? " medium" : ""}`;
+  cap.textContent = current.main;
+  const title = document.createElement("div");
+  title.className = "insp-title";
+  title.append(
+    Object.assign(document.createElement("strong"), { textContent: current.title }),
+    Object.assign(document.createElement("span"), {
+      textContent: `${layer.name || `Layer ${state.layerIndex}`} · key ${state.keyPosition}`,
+    }),
+  );
+  const close = document.createElement("button");
+  close.className = "ghost insp-close";
+  close.textContent = "×";
+  close.title = "Deselect (Esc)";
+  close.setAttribute("aria-label", "Deselect key");
+  close.addEventListener("click", deselectKey);
+  header.append(cap, title, close);
   host.append(header);
 
   const behaviorField = document.createElement("div");
@@ -688,15 +844,21 @@ function renderInspector() {
       paramControl(p1, sameBehavior ? binding.param1 : 0, p1[0]?.name || "Parameter 1"),
       paramControl(p2, sameBehavior ? binding.param2 : 0, p2[0]?.name || "Parameter 2"),
     ];
-    for (const control of controls) if (control) paramsHost.append(control.element);
+    for (const control of controls) {
+      if (!control) continue;
+      paramsHost.append(control.element);
+      control.reveal?.();
+    }
   };
 
   behaviorSelect.addEventListener("change", renderParams);
   renderParams();
 
+  const footer = document.createElement("div");
+  footer.className = "insp-apply";
   const apply = document.createElement("button");
   apply.className = "primary";
-  apply.textContent = "Apply to keyboard";
+  apply.textContent = "Apply";
   apply.addEventListener("click", async () => {
     apply.disabled = true;
     try {
@@ -709,7 +871,18 @@ function renderInspector() {
       apply.disabled = false;
     }
   });
-  host.append(apply);
+  footer.append(apply, Object.assign(document.createElement("div"), {
+    className: "insp-hint",
+    textContent: "Takes effect at once. Save to keyboard keeps it after a power cycle.",
+  }));
+  host.append(footer);
+}
+
+function deselectKey() {
+  if (state.keyPosition === null) return;
+  state.keyPosition = null;
+  renderKeyboard();
+  renderInspector();
 }
 
 // --- mutations ------------------------------------------------------------
@@ -717,7 +890,9 @@ function renderInspector() {
 const BINDING_ERRORS = ["ok", "invalid location", "invalid behavior", "invalid parameters"];
 
 async function applyBinding(binding) {
+  // Captured up front: the selection can move while the request is in flight.
   const layer = state.keymap.layers[state.layerIndex];
+  const position = state.keyPosition;
   const behavior = state.behaviors.get(binding.behaviorId);
   const [p1] = paramSlots(behavior);
   // The firmware rejects usage 0 outright; catch it here so the reason is clear.
@@ -726,14 +901,15 @@ async function applyBinding(binding) {
     return;
   }
   try {
-    const res = await send("keymap", keymapReq.setLayerBinding(layer.id, state.keyPosition, binding));
+    const res = await send("keymap", keymapReq.setLayerBinding(layer.id, position, binding));
     if (res.code !== 0) {
       log(`set binding rejected: ${BINDING_ERRORS[res.code] ?? res.code}`, "error");
       return;
     }
-    layer.bindings[state.keyPosition] = binding;
-    log(`position ${state.keyPosition} -> ${bindingLabel(binding).main}`, "ok");
+    layer.bindings[position] = binding;
+    log(`key ${position} is now ${bindingLabel(binding).title}`, "ok");
     renderKeyboard();
+    renderInspector();
     await refreshDirty();
   } catch (err) {
     log(err.message, "error");
@@ -787,7 +963,7 @@ async function loadCombos() {
     state.keymapLayerNames = parseKeymapLayerNames(data.text);
     state.usedBindings = scanUsedBindings(data.text);
     state.localBehaviors = scanLocalBehaviors(data.text);
-    log(`loaded ${state.combos.length} combo(s) from ${state.keymapPath}`, "ok");
+    log(`loaded ${state.combos.length} combo(s) from ${state.keymapPath}`);
   } catch (err) {
     state.keymapText = null;
     state.combos = [];
@@ -815,7 +991,7 @@ async function saveCombos() {
     return false;
   }
   state.keymapText = text;
-  log(`combos written to ${state.keymapPath} — use Apply to keyboard to build and flash`, "ok");
+  log("combos saved to the keymap file \u2014 open Firmware to build and flash", "ok");
   refreshRepoState();
   return true;
 }
@@ -828,13 +1004,15 @@ function positionGlyph(position) {
 function renderCombos() {
   const host = $("combo-list");
   host.textContent = "";
+  $("combo-count").textContent = state.keymapText === null ? "" : String(state.combos.length);
+  $("combo-new").disabled = state.keymapText === null;
 
   if (state.keymapText === null) {
     host.innerHTML = '<span class="empty">Keymap file unavailable — start the page with serve.sh to edit combos.</span>';
     return;
   }
   if (!state.combos.length) {
-    host.innerHTML = '<span class="empty">No combos defined.</span>';
+    host.innerHTML = '<span class="empty">No combos yet. Press New combo, then click the keys to chord.</span>';
     return;
   }
 
@@ -884,6 +1062,7 @@ function renderCombos() {
     row.addEventListener("click", () => {
       state.comboSelected = index === state.comboSelected ? null : index;
       state.comboDraft = null;
+      state.comboError = "";
       renderCombos();
       renderComboEditor();
       renderKeyboard();
@@ -896,9 +1075,12 @@ function renderCombos() {
       event.stopPropagation();
       state.comboSelected = index;
       state.comboDraft = { ...combo, keyPositions: [...combo.keyPositions], layers: [...combo.layers] };
+      state.comboError = "";
+      state.keyPosition = null;
       renderCombos();
       renderComboEditor();
       renderKeyboard();
+      renderInspector();
     });
     row.append(edit);
 
@@ -907,25 +1089,57 @@ function renderCombos() {
     remove.textContent = "Delete";
     remove.addEventListener("click", async (event) => {
       event.stopPropagation();
-      if (!confirm(`Delete combo "${combo.name}"?\n\nYou must commit, build, and flash both halves before it stops on the keyboard.`)) {
-        return;
-      }
-      const previous = state.combos;
-      state.combos = state.combos.filter((_, i) => i !== index);
-      if (await saveCombos()) {
-        state.comboDraft = null;
-        state.comboSelected = null;
-      } else {
-        state.combos = previous;
-      }
-      renderCombos();
-      renderComboEditor();
-      renderKeyboard();
+      await deleteCombo(combo);
     });
     row.append(remove);
 
     host.append(row);
   });
+}
+
+function refreshComboViews() {
+  renderCombos();
+  renderComboEditor();
+  renderKeyboard();
+  renderInspector();
+}
+
+// Deletes by identity, not index: the list may have changed while the
+// confirmation was open.
+async function deleteCombo(combo) {
+  const sure = await confirmDialog(
+    `Delete combo \u201c${combo.name}\u201d?`,
+    "It is removed from the keymap file now. The keyboard keeps it until both halves are flashed with a new build.",
+    { confirmLabel: "Delete", danger: true },
+  );
+  if (!sure || !state.combos.includes(combo)) return;
+  const previous = state.combos;
+  state.combos = state.combos.filter((c) => c !== combo);
+  if (await saveCombos()) {
+    state.comboDraft = null;
+    state.comboSelected = null;
+    state.comboError = "";
+  } else {
+    state.combos = previous;
+  }
+  refreshComboViews();
+}
+
+function closeComboDraft() {
+  if (!state.comboDraft) return;
+  const wasNew = state.comboSelected !== null && state.comboSelected >= state.combos.length;
+  state.comboDraft = null;
+  state.comboError = "";
+  if (wasNew) state.comboSelected = null;
+  refreshComboViews();
+}
+
+// A blank field means "leave the property out"; anything else has to be a
+// whole number of milliseconds, or the devicetree will not compile.
+function parseMs(value) {
+  const trimmed = String(value).trim();
+  if (trimmed === "") return null;
+  return /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
 }
 
 function renderComboEditor() {
@@ -963,19 +1177,24 @@ function renderComboEditor() {
     }),
   );
   grid.append(bindingField);
-  grid.append(textField("Timeout (ms)", draft.timeoutMs ?? "", (v) => {
-    draft.timeoutMs = v.trim() === "" ? null : Number(v);
-  }, "50"));
-  grid.append(textField("Require prior idle (ms)", draft.requirePriorIdleMs ?? "", (v) => {
-    draft.requirePriorIdleMs = v.trim() === "" ? null : Number(v);
-  }, "150"));
+  const msField = (label, key, placeholder) => {
+    const field = textField(label, draft[key] ?? "", (v) => {
+      draft[key] = parseMs(v);
+      field.classList.toggle("invalid", Number.isNaN(draft[key]));
+    }, placeholder);
+    field.querySelector("input").inputMode = "numeric";
+    field.classList.toggle("invalid", Number.isNaN(draft[key]));
+    return field;
+  };
+  grid.append(msField("Timeout (ms)", "timeoutMs", "50"));
+  grid.append(msField("Require prior idle (ms)", "requirePriorIdleMs", "off"));
   host.append(grid);
 
   // Key positions, picked by clicking the board.
   const positions = document.createElement("div");
   positions.className = "combo-field wide";
   positions.append(Object.assign(document.createElement("span"), {
-    textContent: "Key positions — click the board, or type indices (0–47)",
+textContent: "Keys \u2014 click them on the board, or type positions (0\u201347)",
   }));
   const posInput = document.createElement("input");
   posInput.placeholder = "e.g. 23 24";
@@ -990,7 +1209,7 @@ function renderComboEditor() {
   chips.className = "combo-keys editing";
   if (!draft.keyPositions.length) {
     chips.append(Object.assign(document.createElement("span"), {
-      className: "empty", textContent: "none selected",
+      className: "empty", textContent: "No keys yet \u2014 click two or more on the board above.",
     }));
   }
   draft.keyPositions.forEach((position, i) => {
@@ -1049,68 +1268,75 @@ function renderComboEditor() {
   const actions = document.createElement("div");
   actions.className = "combo-actions";
 
+  // Problems show up right here, next to the button that was pressed.
+  if (state.comboError) {
+    const error = document.createElement("div");
+    error.className = "form-error";
+    error.setAttribute("role", "alert");
+    error.textContent = state.comboError;
+    host.append(error);
+  }
+
+  const fail = (message) => {
+    state.comboError = message;
+    renderComboEditor();
+  };
+
   const save = document.createElement("button");
   save.className = "primary";
   save.textContent = isNew ? "Create combo" : "Save combo";
   save.addEventListener("click", async () => {
-    if (!draft.name) return log("combo needs a name", "error");
+    if (!draft.name) return fail("Give the combo a name, like jk_esc.");
+    if (!/^[A-Za-z_][\w-]*$/.test(draft.name)) {
+      return fail("Names start with a letter and use only letters, digits, _ and -.");
+    }
     draft.bindings = draft.bindings.trim();
     if (!/^&\S/.test(draft.bindings)) {
-      return log("binding must look like &kp ESCAPE or &soft_off", "error");
+      return fail("The binding must look like &kp ESCAPE or &soft_off.");
     }
-    if (draft.keyPositions.length < 2) return log("a combo needs at least two key positions", "error");
+    if (/[;{}<>]/.test(draft.bindings)) {
+      return fail("The binding cannot contain ; { } < or > \u2014 write it as it appears inside the brackets, e.g. &kp ESCAPE.");
+    }
+    if (draft.keyPositions.length < 2) return fail("A combo needs at least two keys.");
+    if (Number.isNaN(draft.timeoutMs) || Number.isNaN(draft.requirePriorIdleMs)) {
+      return fail("Timeouts are whole milliseconds, like 50. Leave the field blank to omit it.");
+    }
 
     const clash = state.combos.findIndex((c, i) => c.name === draft.name && i !== state.comboSelected);
-    if (clash >= 0) return log(`another combo is already named ${draft.name}`, "error");
+    if (clash >= 0) return fail(`Another combo is already named ${draft.name}.`);
 
     const next = [...state.combos];
     if (isNew) next.push(draft);
     else next[state.comboSelected] = draft;
 
+    save.disabled = true;
     const previous = state.combos;
     state.combos = next;
     if (await saveCombos()) {
       state.comboDraft = null;
+      state.comboError = "";
       state.comboSelected = isNew ? next.length - 1 : state.comboSelected;
     } else {
       state.combos = previous;
+      state.comboError = "Could not write the keymap file \u2014 see the activity log.";
     }
-    renderCombos();
-    renderComboEditor();
-    renderKeyboard();
+    refreshComboViews();
   });
   actions.append(save);
 
-  if (!isNew) {
-    const remove = document.createElement("button");
-    remove.className = "danger";
-    remove.textContent = "Delete";
-    remove.addEventListener("click", async () => {
-      if (!confirm(`Delete combo ${draft.name}?`)) return;
-      const previous = state.combos;
-      state.combos = state.combos.filter((_, i) => i !== state.comboSelected);
-      if (await saveCombos()) {
-        state.comboDraft = null;
-        state.comboSelected = null;
-      } else {
-        state.combos = previous;
-      }
-      renderCombos();
-      renderComboEditor();
-      renderKeyboard();
-    });
-    actions.append(remove);
-  }
-
   const cancel = document.createElement("button");
   cancel.textContent = "Cancel";
-  cancel.addEventListener("click", () => {
-    state.comboDraft = null;
-    renderCombos();
-    renderComboEditor();
-    renderKeyboard();
-  });
+  cancel.addEventListener("click", closeComboDraft);
   actions.append(cancel);
+
+  if (!isNew) {
+    const remove = document.createElement("button");
+    remove.className = "ghost danger";
+    remove.textContent = "Delete";
+    remove.style.marginLeft = "auto";
+    remove.addEventListener("click", () => deleteCombo(state.combos[state.comboSelected]));
+    actions.append(remove);
+  }
 
   host.append(actions);
 }
@@ -1124,10 +1350,25 @@ function deviceHasBehavior(studioName) {
   return [...state.behaviors.values()].some((b) => b.displayName.trim().toLowerCase() === wanted);
 }
 
+// --- panels ---------------------------------------------------------------
+
+function showPanel(name) {
+  if (name === "firmware") refreshRepoState();
+  for (const tab of document.querySelectorAll(".seg button")) {
+    const on = tab.dataset.panel === name;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", String(on));
+    $(`panel-${tab.dataset.panel}`).hidden = !on;
+  }
+}
+
+for (const tab of document.querySelectorAll(".seg button")) {
+  tab.addEventListener("click", () => showPanel(tab.dataset.panel));
+}
+
 function showBindingSheet() {
-  $("binding-sheet").hidden = false;
-  $("sheet-toggle").textContent = "Hide";
-  $("binding-sheet").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  showPanel("reference");
+  $("sheet-filter").focus();
 }
 
 function bindingRow(entry) {
@@ -1168,6 +1409,8 @@ function bindingRow(entry) {
       return;
     }
     state.comboDraft.bindings = entry.params ? `${entry.code} ` : entry.code;
+    state.comboError = "";
+    showPanel("combos");
     renderComboEditor();
     $("combo-editor").querySelector("input[list]")?.focus();
   });
@@ -1191,12 +1434,27 @@ function renderBindingSheet() {
     });
   }
 
+  const terms = $("sheet-filter").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (entry, group) => {
+    const hay = `${entry.code} ${entry.params ?? ""} ${entry.what ?? ""} ${entry.studioName ?? ""} ${group}`.toLowerCase();
+    return terms.every((term) => hay.includes(term));
+  };
+
+  let shown = 0;
   for (const { group, entries } of groups) {
+    const visible = entries.filter((entry) => matches(entry, group));
+    if (!visible.length) continue;
     const heading = document.createElement("h3");
     heading.className = "sheet-group";
     heading.textContent = group;
     host.append(heading);
-    for (const entry of entries) host.append(bindingRow(entry));
+    for (const entry of visible) host.append(bindingRow(entry));
+    shown += visible.length;
+  }
+  if (!shown) {
+    host.append(Object.assign(document.createElement("span"), {
+      className: "empty", textContent: "Nothing matches \u2014 try a shorter word.",
+    }));
   }
 
   // Autocomplete for the combo binding field.
@@ -1211,11 +1469,7 @@ function renderBindingSheet() {
   }
 }
 
-$("sheet-toggle").addEventListener("click", () => {
-  const sheet = $("binding-sheet");
-  sheet.hidden = !sheet.hidden;
-  $("sheet-toggle").textContent = sheet.hidden ? "Show" : "Hide";
-});
+$("sheet-filter").addEventListener("input", renderBindingSheet);
 
 // --- typing test ----------------------------------------------------------
 //
@@ -1240,12 +1494,9 @@ function renderTypingReadout() {
   const host = $("typing-readout");
   host.textContent = "";
 
-  if (!state.typing) {
-    host.innerHTML = '<span class="empty">Press <em>Start</em>, then type on the keyboard.</span>';
-    return;
-  }
+  if (!state.typing) return;
   if (!state.recentKeys.length) {
-    host.innerHTML = '<span class="empty">Listening — press any key.</span>';
+    host.innerHTML = '<span class="empty">Listening \u2014 press keys on the keyboard and they light up on the board.</span>';
     return;
   }
 
@@ -1255,7 +1506,7 @@ function renderTypingReadout() {
     chip.append(Object.assign(document.createElement("strong"), { textContent: entry.glyph }));
     chip.append(Object.assign(document.createElement("span"), {
       textContent: entry.positions.length
-        ? `position ${entry.positions.join(", ")}`
+        ? `key ${entry.positions.join(", ")}`
         : "not on this layer",
     }));
     host.append(chip);
@@ -1289,9 +1540,11 @@ function releaseKey(usage) {
 
 function setTyping(on) {
   state.typing = on;
-  $("typing-toggle").textContent = on ? "Stop" : "Start";
-  $("typing-toggle").classList.toggle("primary", on);
-  $("typing").classList.toggle("listening", on);
+  $("typing-toggle").textContent = on ? "Stop test" : "Test keys";
+  $("typing-toggle").classList.toggle("on", on);
+  $("typing").hidden = !on;
+  // Focus left on a button would let Space or Enter re-press it mid-test.
+  if (on) document.activeElement?.blur();
   if (!on) {
     for (const position of state.pressed) markPressed(position, false);
     state.pressed.clear();
@@ -1303,6 +1556,15 @@ function setTyping(on) {
 $("typing-toggle").addEventListener("click", () => setTyping(!state.typing));
 
 window.addEventListener("keydown", (event) => {
+  // Escape closes the layer menu or drops the key selection. Not during the
+  // typing test (Escape is a key worth testing) and not from inside a field,
+  // where it already means "clear this".
+  if (event.key === "Escape" && !state.typing && !$("dialog").open
+      && !event.target.closest?.("input, select, textarea")) {
+    if ($("layer-menu").open) $("layer-menu").open = false;
+    else if (!state.comboDraft) deselectKey();
+    return;
+  }
   if (!state.typing) return;
   const usage = usageForEventCode(event.code);
   if (usage === null) return;
@@ -1337,7 +1599,26 @@ const apply = {
   settingsResetLeftDone: false,
   settingsResetRightDone: false,
   settingsResetSkipped: false,
+  committing: false,
+  buildFailed: false,
+  pendingWork: false,
 };
+
+// The dot on the Firmware tab: something there needs attention, even while
+// another tab is open.
+function updateFirmwareBadge() {
+  const badge = $("firmware-badge");
+  const flashed = apply.flashLeftDone && (apply.mode === "firmware" || apply.flashRightDone);
+  let kind = null;
+  let title = "";
+  if (apply.buildFailed) [kind, title] = ["failed", "Build failed"];
+  else if (apply.buildTimer) [kind, title] = ["busy", "Build in progress"];
+  else if (apply.runId && !flashed) [kind, title] = ["ready", "Firmware ready to flash"];
+  else if (apply.pendingWork) [kind, title] = ["", "Keymap changes not built yet"];
+  badge.hidden = kind === null;
+  badge.className = `badge${kind ? ` ${kind}` : ""}`;
+  badge.title = title;
+}
 
 // GitHub's own status strings are not written for people to read.
 const BUILD_STATES = {
@@ -1353,15 +1634,18 @@ function setStep(step, state, detail) {
   li.className = state; // "", "active", "done", "failed"
   if (detail !== undefined) {
     $(`step-${step}-detail`).textContent = detail;
-    li.querySelector(".step-link")?.remove();
+    for (const link of li.querySelectorAll(".step-link")) link.remove();
   }
 }
+
+const stepIs = (step, cls) =>
+  document.querySelector(`#apply-steps li[data-step="${step}"]`)?.classList.contains(cls) ?? false;
 
 // Adds (or replaces) the "run 123" link under a step.
 function setStepLink(step, href, text) {
   const li = document.querySelector(`#apply-steps li[data-step="${step}"]`);
   if (!li) return;
-  li.querySelector(".step-link")?.remove();
+  li.querySelector("a.step-link")?.remove();
   const link = document.createElement("a");
   link.className = "step-link";
   link.href = href;
@@ -1384,23 +1668,41 @@ async function api(path, options) {
 }
 
 async function refreshRepoState() {
+  // A commit in flight owns the step; do not repaint it underneath.
+  if (apply.committing) return null;
   try {
     const repo = await api("/api/repo");
-    const bits = [`branch ${repo.branch}`];
-    if (repo.keymapDirty) bits.push("keymap has uncommitted changes");
-    if (repo.worktreeDirty) bits.push("uncommitted files are excluded from the current build");
+    if (apply.committing) return repo;
+    const bits = [repo.branch];
+    if (repo.keymapDirty) bits.push("keymap modified");
     if (repo.unpushed) bits.push(`${repo.unpushed} unpushed`);
-    $("repo-state").textContent = bits.join(" · ");
-    $("do-commit").disabled = !repo.keymapDirty;
-    $("do-use-current").disabled = !repo.head || repo.unpushed > 0;
+    $("repo-state").textContent = bits.join(" \u00b7 ");
+    $("repo-state").title = repo.worktreeDirty
+      ? "Other uncommitted files exist; only the keymap is ever committed, and they are not part of any build."
+      : "";
+    // With nothing to commit, the same button still gets local commits to CI.
+    const pushOnly = !repo.keymapDirty && repo.unpushed > 0;
+    $("do-commit").disabled = !repo.keymapDirty && !pushOnly;
+    $("do-commit").textContent = pushOnly ? "Push" : "Commit & push";
+    $("commit-message").hidden = !repo.keymapDirty;
+    $("do-use-current").disabled = !repo.head || repo.unpushed > 0 || repo.keymapDirty;
+    $("do-use-current").title = repo.keymapDirty
+      ? "The keymap has uncommitted changes \u2014 commit them first, or the build will not include them"
+      : repo.unpushed > 0
+        ? "Push first: GitHub has not seen the current commit"
+        : "Skip the commit and use the build of the commit already pushed";
+    apply.pendingWork = repo.keymapDirty || repo.unpushed > 0;
     // A finished push stays reported as done; only an idle step tracks the file.
     if (!apply.sha) {
-      setStep("commit", repo.keymapDirty ? "active" : "", repo.keymapDirty
-        ? "Combo edits are written to the file but not committed."
-        : "No uncommitted keymap changes.");
+      setStep("commit", apply.pendingWork ? "active" : "", repo.keymapDirty
+        ? "The keymap file has changes that are not committed yet."
+        : pushOnly
+          ? `${repo.unpushed} local commit(s) not pushed yet \u2014 GitHub builds only what is pushed.`
+          : "Nothing to commit. Use the latest build to reflash the current firmware.");
     } else if (repo.keymapDirty) {
-      setStep("commit", "active", "New combo edits since that push — commit again to include them.");
+      setStep("commit", "active", "New keymap edits since that push \u2014 commit again to include them.");
     }
+    updateFirmwareBadge();
     return repo;
   } catch (err) {
     $("repo-state").textContent = err.message;
@@ -1413,7 +1715,11 @@ async function pollBuild() {
   try {
     const build = await api(`/api/run?sha=${apply.sha}`);
     if (build.state === "pending") {
-      setStep("build", "active", "Waiting for GitHub Actions to pick up the commit…");
+      const waited = Math.round((Date.now() - apply.startedAt) / 1000);
+      // GitHub normally queues a run within seconds of a push.
+      setStep("build", "active", waited < 90
+        ? "Waiting for GitHub Actions to pick up the commit\u2026"
+        : `Still no build for this commit after ${waited}s. Check that it was pushed and that Actions is enabled for the repository.`);
       return;
     }
     if (build.state !== "completed") {
@@ -1427,6 +1733,7 @@ async function pollBuild() {
     apply.buildTimer = null;
 
     if (build.conclusion === "success") {
+      apply.buildFailed = false;
       apply.runId = build.runId;
       const took = Math.round((Date.now() - apply.startedAt) / 1000);
       setStep("build", "done", `Build succeeded in ${took}s.`);
@@ -1455,15 +1762,33 @@ async function pollBuild() {
         ? "firmware built — flash the affected half (left for battery reporting)"
         : "firmware built — settings reset both halves, then flash left and right", "ok");
     } else {
+      apply.buildFailed = true;
       setStep("build", "failed", `Build ${build.conclusion}.`);
-      setStepLink("build", build.url, "open the failed run");
+      setStepLink("build", build.url, "Open the failed run");
+      addBuildRetry();
       log(`CI build ${build.conclusion}`, "error");
     }
   } catch (err) {
+    apply.buildFailed = true;
     setStep("build", "failed", err.message);
+    addBuildRetry();
     clearInterval(apply.buildTimer);
     apply.buildTimer = null;
   }
+  updateFirmwareBadge();
+}
+
+// After a failure (or a re-run started on GitHub) the same commit can be
+// checked again without committing anything new.
+function addBuildRetry() {
+  const li = document.querySelector('#apply-steps li[data-step="build"]');
+  li.querySelector(".step-retry")?.remove();
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.className = "link step-link step-retry";
+  retry.textContent = "Check again";
+  retry.addEventListener("click", () => startBuild(apply.sha, apply.mode));
+  li.querySelector(".step-body").append(retry);
 }
 
 // The bootloader drive appears only after a double-tap of reset, so poll for it
@@ -1483,20 +1808,22 @@ function watchBootloader() {
     const mountMsg = mounted
       ? `Bootloader at ${repo.bootloader} — flash the step for whichever half is plugged in.`
       : "Plug in one half over USB, double-tap reset, then flash.";
-    if (apply.mode !== "firmware" && !apply.settingsResetLeftDone) {
+    // A step that is finished, skipped or showing a failure keeps its own
+    // text; the drive hint only belongs on steps still waiting for the user.
+    const waiting = (step) => !stepIs(step, "done") && !stepIs(step, "failed");
+    const resetPending = apply.mode !== "firmware" && !apply.settingsResetSkipped;
+    if (resetPending && !apply.settingsResetLeftDone && waiting("reset-left")) {
       $("step-reset-left-detail").textContent = mountMsg;
     }
-    if (apply.mode !== "firmware" && !apply.settingsResetRightDone) {
-      $("step-reset-right-detail").textContent = apply.settingsResetRightDone
-        ? "Right half settings cleared."
-        : mountMsg;
+    if (resetPending && !apply.settingsResetRightDone && waiting("reset-right")) {
+      $("step-reset-right-detail").textContent = mountMsg;
     }
-    if (!apply.flashLeftDone) {
+    if (!apply.flashLeftDone && waiting("flash-left")) {
       $("step-flash-left-detail").textContent = resetsDone
         ? mountMsg
         : "Finish settings reset on both halves first.";
     }
-    $("step-flash-right-detail").textContent = apply.mode === "firmware"
+    if (waiting("flash-right")) $("step-flash-right-detail").textContent = apply.mode === "firmware"
       ? apply.flashRightDone ? "Right half flashed for this build." : `Optional if the right half changed. ${mountMsg}`
       : apply.flashRightDone
       ? "Right half flashed for this build."
@@ -1507,22 +1834,24 @@ function watchBootloader() {
 }
 
 function skipSettingsReset() {
+  // Skipping is the safe path (nothing is erased), so it needs no confirmation.
   if (!apply.runId || apply.mode === "firmware") return;
-  if (!confirm(
-    "Skip settings reset and keep Studio-saved keybinds in flash?\n\n"
-    + "Combos still update when you flash left and right — they come from the "
-    + "keymap file, not from settings reset.",
-  )) return;
+  $("do-skip-reset").disabled = true;
   apply.settingsResetSkipped = true;
   apply.settingsResetLeftDone = false;
   apply.settingsResetRightDone = false;
   setStep("reset-left", "done", "Skipped — saved keybinds kept.");
   setStep("reset-right", "done", "Skipped.");
   setStep("flash-left", "active");
-  log("skipped settings reset — flash both halves to apply combo changes only", "ok");
+  log("skipped settings reset — flash both halves to apply combo changes only");
 }
 
 async function flashSettingsResetHalf(half) {
+  if (!await confirmDialog(
+    `Clear saved settings on the ${half} half?`,
+    "This erases Studio key changes and Bluetooth bonds on that half. You will need to pair the keyboard again afterwards.",
+    { confirmLabel: "Flash settings reset", danger: true },
+  )) return;
   const step = half === "left" ? "reset-left" : "reset-right";
   const button = $(`do-reset-${half}`);
   button.disabled = true;
@@ -1542,7 +1871,7 @@ async function flashSettingsResetHalf(half) {
       apply.settingsResetRightDone = true;
       if (apply.settingsResetLeftDone) {
         setStep("flash-left", "active");
-        log("both halves reset — flash studio left, then right, then re-pair Bluetooth if needed", "ok");
+        log("both halves reset — flash studio left, then right, then re-pair Bluetooth if needed");
       }
     }
   } catch (err) {
@@ -1557,10 +1886,11 @@ async function resetSavedKeymapRpc() {
     log("connect the left half over USB to reset saved layer bindings", "error");
     return;
   }
-  if (!confirm(
-    "Reset Studio-saved layer bindings to match the firmware in flash?\n\n"
-    + "This does not update combos (still need CI + flash). "
-    + "For a full wipe including Bluetooth bonds, use settings reset on both halves.",
+  if (!await confirmDialog(
+    "Reset the saved keymap?",
+    "Every key you changed here goes back to what the firmware was built with. "
+    + "Combos and Bluetooth bonds are not touched.",
+    { confirmLabel: "Reset keymap", danger: true },
   )) return;
   try {
     const res = await send("core", core.resetSettings());
@@ -1576,7 +1906,12 @@ async function resetSavedKeymapRpc() {
 }
 
 async function flashFirmwareHalf(half) {
-  if (!confirm(`Is the ${half} half connected and showing its NICENANO bootloader drive?\n\nThe app cannot tell the halves apart from the drive name.`)) return;
+  if (!await confirmDialog(
+    `Flash the ${half} half?`,
+    `Make sure the ${half} half is the one plugged in and in bootloader mode. `
+    + "The two halves cannot be told apart from the drive name, and the wrong firmware on a half stops it working until it is reflashed.",
+    { confirmLabel: `Flash ${half}` },
+  )) return;
   const step = half === "left" ? "flash-left" : "flash-right";
   const button = $(`do-flash-${half}`);
   button.disabled = true;
@@ -1589,10 +1924,13 @@ async function flashFirmwareHalf(half) {
     });
     setStep(step, "done", `Flashed ${result.flashed}.`);
     log(`flashed ${half} half (${result.flashed})`, "ok");
+    if (half === "left") apply.flashLeftDone = true;
+    else apply.flashRightDone = true;
+    updateFirmwareBadge();
     if (half === "left") {
       apply.flashLeftDone = true;
       if (apply.mode === "firmware") {
-        log("left firmware flashed — reconnect the keyboard to check it", "ok");
+        log("left firmware flashed — reconnect the keyboard to check it");
       } else {
         setStep("flash-right", apply.flashRightDone ? "done" : "active");
       }
@@ -1600,9 +1938,9 @@ async function flashFirmwareHalf(half) {
       apply.flashRightDone = true;
       if (apply.mode === "combo") {
         await loadCombos();
-        log("combo list matches keymap file — keyboard should match after both halves are flashed", "ok");
+        log("combo list matches keymap file — keyboard should match after both halves are flashed");
       } else {
-        log("right firmware flashed", "ok");
+        log("right firmware flashed");
       }
     }
   } catch (err) {
@@ -1616,17 +1954,26 @@ function startBuild(sha, mode) {
   apply.sha = sha;
   apply.mode = mode;
   apply.runId = null;
+  apply.buildFailed = false;
   apply.startedAt = Date.now();
-  setStep("build", "active", "Looking for the GitHub Actions build…");
+  document.querySelector("#apply-steps .step-retry")?.remove();
+  setStep("build", "active", "Looking for the GitHub Actions build\u2026");
+  // A new build invalidates whatever the later steps said about the old one.
+  for (const step of ["reset-left", "reset-right", "flash-left", "flash-right"]) setStep(step, "");
+  for (const id of ["do-skip-reset", "do-reset-left", "do-reset-right", "do-flash-left", "do-flash-right"]) {
+    $(id).disabled = true;
+  }
   clearInterval(apply.buildTimer);
   apply.buildTimer = setInterval(pollBuild, 10000);
+  updateFirmwareBadge();
   pollBuild();
 }
 
 $("do-commit").addEventListener("click", () => guarded(async () => {
   const button = $("do-commit");
   button.disabled = true;
-  setStep("commit", "active", "Committing and pushing…");
+  apply.committing = true;
+  setStep("commit", "active", "Committing and pushing\u2026");
   try {
     const result = await api("/api/commit-push", {
       method: "POST",
@@ -1635,11 +1982,14 @@ $("do-commit").addEventListener("click", () => guarded(async () => {
     });
     setStep("commit", "done", `Pushed ${result.sha.slice(0, 7)} to ${result.branch}.`);
     log(`pushed ${result.sha.slice(0, 7)} to ${result.branch}`, "ok");
+    $("commit-message").value = "";
     startBuild(result.sha, "combo");
   } catch (err) {
     setStep("commit", "failed", err.message);
     log(err.message, "error");
     button.disabled = false;
+  } finally {
+    apply.committing = false;
   }
   refreshRepoState();
 }));
@@ -1650,7 +2000,7 @@ $("do-use-current").addEventListener("click", () => guarded(async () => {
     throw new Error("Push the current commit before using its build.");
   }
   setStep("commit", "done", `Using pushed commit ${repo.head.slice(0, 7)} on ${repo.branch}.`);
-  log(`using firmware build for ${repo.head.slice(0, 7)}`, "ok");
+  log(`using firmware build for ${repo.head.slice(0, 7)}`);
   startBuild(repo.head, "firmware");
 }));
 
@@ -1669,28 +2019,77 @@ $("combo-reload").addEventListener("click", () => guarded(async () => {
 // --- wiring ---------------------------------------------------------------
 
 function setConnectedUi(connected) {
+  $("connect").hidden = connected;
   $("connect").disabled = connected;
-  $("disconnect").disabled = !connected;
-  $("reload").disabled = !connected;
+  for (const id of ["disconnect", "reload"]) {
+    $(id).hidden = !connected;
+    $(id).disabled = !connected;
+  }
+  $("do-rpc-reset").disabled = !connected;
   if (!connected) {
-    $("device").textContent = "not connected";
-    $("device").className = "status";
+    state.deviceName = "";
+    state.locked = false;
     setDirty(false);
+  }
+  renderDevice();
+}
+
+function renderDevice() {
+  const el = $("device");
+  if (state.connecting) {
+    el.textContent = "Connecting\u2026";
+    el.dataset.state = "busy";
+  } else if (!client.connected) {
+    el.textContent = "Not connected";
+    el.dataset.state = "off";
+  } else if (state.locked) {
+    el.textContent = `${state.deviceName || "Keyboard"} \u00b7 locked`;
+    el.dataset.state = "locked";
+  } else {
+    el.textContent = state.deviceName || "Connected";
+    el.dataset.state = "on";
   }
 }
 
-$("connect").addEventListener("click", () => guarded(async () => {
-  await client.connect();
-  const info = await send("core", core.getDeviceInfo());
-  const lock = await send("core", core.getLockState());
-  $("device").textContent = info.info.name + (lock.locked ? " (locked)" : "");
-  if (lock.locked) log("device is locked; unlock it to make changes", "error");
-  await loadAll();
-  log("connected", "ok");
-}));
+$("connect").addEventListener("click", async () => {
+  if (state.connecting || client.connected) return;
+  state.connecting = true;
+  $("connect").disabled = true;
+  renderDevice();
+  try {
+    await client.connect();
+    const info = await send("core", core.getDeviceInfo());
+    const lock = await send("core", core.getLockState());
+    state.deviceName = info.info.name;
+    state.locked = lock.locked;
+    if (lock.locked) {
+      log("keyboard is locked \u2014 press its Studio unlock key to load the keymap", "error");
+    } else {
+      await loadAll();
+      log(`connected to ${state.deviceName}`, "ok");
+    }
+  } catch (err) {
+    // Closing the port picker is a decision, not a failure.
+    if (err?.name !== "NotFoundError") {
+      log(client.connected
+        ? `the port opened but the keyboard did not answer as ZMK Studio (${err.message}) \u2014 is this the left half with studio firmware?`
+        : err.message, "error");
+    }
+    // Never stay half-connected to something that is not answering.
+    if (client.connected) await client.disconnect();
+  } finally {
+    state.connecting = false;
+    $("connect").disabled = client.connected;
+    renderDevice();
+    renderAll();
+  }
+});
 
 $("disconnect").addEventListener("click", () => guarded(() => client.disconnect()));
-$("reload").addEventListener("click", () => guarded(loadAll));
+$("reload").addEventListener("click", () => guarded(async () => {
+  await loadAll();
+  log("keymap reloaded from the keyboard", "ok");
+}));
 
 $("save").addEventListener("click", () => guarded(async () => {
   const res = await send("keymap", keymapReq.saveChanges());
@@ -1703,6 +2102,11 @@ $("save").addEventListener("click", () => guarded(async () => {
 }));
 
 $("discard").addEventListener("click", () => guarded(async () => {
+  if (!await confirmDialog(
+    "Discard unsaved changes?",
+    "The keyboard goes back to the keymap it last saved.",
+    { confirmLabel: "Discard", danger: true },
+  )) return;
   await send("keymap", keymapReq.discardChanges());
   await loadKeymap();
   await refreshDirty();
@@ -1718,30 +2122,49 @@ $("add-layer").addEventListener("click", () => guarded(async () => {
   }
   await loadKeymap();
   state.layerIndex = res.result.ok.index;
+  state.keyPosition = null;
+  await refreshDirty();
   renderAll();
 }));
 
 $("remove-layer").addEventListener("click", () => guarded(async () => {
+  const index = state.layerIndex;
+  const doomed = state.keymap.layers[index];
+  if (!await confirmDialog(
+    `Remove layer \u201c${doomed.name || `Layer ${index}`}\u201d?`,
+    "Its bindings go with it, and keys that switch to higher layers will point one layer off. Discard brings it back until you save.",
+    { confirmLabel: "Remove", danger: true },
+  )) return;
+  // The question was about this layer; do not remove another one instead.
+  if (state.layerIndex !== index || state.keymap?.layers[index] !== doomed) return;
   const res = await send("keymap", keymapReq.removeLayer(state.layerIndex));
   if (res.result.err !== null) {
     log(`remove layer failed (code ${res.result.err})`, "error");
     return;
   }
   state.layerIndex = Math.max(0, state.layerIndex - 1);
+  state.keyPosition = null;
   await loadKeymap();
+  await refreshDirty();
   renderAll();
 }));
 
 $("rename-layer").addEventListener("click", () => guarded(async () => {
   const layer = state.keymap.layers[state.layerIndex];
-  const name = prompt("Layer name", layer.name || "");
-  if (name === null) return;
-  const res = await send("keymap", keymapReq.setLayerProps(layer.id, name));
+  const name = await promptDialog("Rename layer", {
+    value: layer.name || "",
+    placeholder: "Layer name",
+    maxLength: state.keymap.maxLayerNameLength || undefined,
+    confirmLabel: "Rename",
+  });
+  if (name === null || name.trim() === (layer.name || "")) return;
+  const res = await send("keymap", keymapReq.setLayerProps(layer.id, name.trim()));
   if (res.code !== 0) {
     log(`rename failed (code ${res.code})`, "error");
     return;
   }
   await loadKeymap();
+  await refreshDirty();
   renderAll();
 }));
 
@@ -1754,7 +2177,16 @@ const moveLayer = (delta) => guarded(async () => {
   }
   state.layerIndex = dest;
   await loadKeymap();
+  await refreshDirty();
   renderAll();
+});
+
+// Picking an action closes the layer menu; so does clicking anywhere else.
+$("layer-menu").addEventListener("click", (event) => {
+  if (event.target.closest(".menu-items button")) $("layer-menu").open = false;
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#layer-menu")) $("layer-menu").open = false;
 });
 
 $("move-up").addEventListener("click", () => moveLayer(-1));
@@ -1785,17 +2217,19 @@ $("combo-new").addEventListener("click", () => {
     slowRelease: false,
     unknown: [],
   };
-  renderCombos();
-  renderComboEditor();
-  renderKeyboard();
+  state.comboError = "";
+  state.keyPosition = null;
+  refreshComboViews();
+  $("combo-editor").querySelector("input")?.focus();
 });
 
 client.addEventListener("connected", () => setConnectedUi(true));
 client.addEventListener("disconnected", () => {
-  setConnectedUi(false);
   state.keymap = null;
   state.layouts = null;
   state.keyPosition = null;
+  state.behaviors.clear();
+  setConnectedUi(false);
   renderAll();
   log("disconnected");
 });
@@ -1805,8 +2239,26 @@ client.addEventListener("notification", (event) => {
   const note = event.detail;
   if (!note) return;
   if (note.kind === "unsavedChangesStatusChanged") setDirty(note.unsaved);
-  if (note.kind === "lockStateChanged") log(note.locked ? "device locked" : "device unlocked");
+  if (note.kind === "lockStateChanged") {
+    state.locked = Boolean(note.locked);
+    renderDevice();
+    if (state.locked) {
+      log("keyboard locked");
+      renderAll();
+    } else {
+      // Unlocking is what the keymap was waiting for.
+      guarded(async () => {
+        await loadAll();
+        log("keyboard unlocked", "ok");
+      });
+    }
+  }
 });
+
+// The board is sized from its column, which also changes when the inspector
+// wraps below it or a scrollbar appears, not only when the window resizes.
+new ResizeObserver(() => fitBoard()).observe(document.querySelector(".stage"));
+window.addEventListener("focus", () => { refreshRepoState(); });
 
 setConnectedUi(false);
 

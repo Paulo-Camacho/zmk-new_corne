@@ -45,11 +45,11 @@ export const EYELASH_CORNE_PHYSICAL_KEYS = [
   { width: 100, height: 100, x: 1450, y: 212, r: 0, rx: 0, ry: 0 },
   { width: 100, height: 100, x: 1550, y: 237, r: 0, rx: 0, ry: 0 },
   { width: 100, height: 100, x: 1650, y: 237, r: 0, rx: 0, ry: 0 },
-  { width: 100, height: 100, x: 350, y: 312, r: 1200, rx: 450, ry: 412 },
-  { width: 100, height: 100, x: 450, y: 312, r: 2400, rx: 515, ry: 433 },
-  { width: 100, height: 100, x: 550, y: 312, r: -2400, rx: 1230, ry: 433 },
-  { width: 100, height: 100, x: 1100, y: 312, r: -1200, rx: 1300, ry: 412 },
-  { width: 100, height: 100, x: 1200, y: 312, r: 0, rx: 0, ry: 0 },
+  { width: 100, height: 100, x: 350, y: 312, r: 0, rx: 0, ry: 0 },
+  { width: 100, height: 100, x: 450, y: 312, r: 1200, rx: 450, ry: 412 },
+  { width: 100, height: 100, x: 550, y: 312, r: 2400, rx: 515, ry: 433 },
+  { width: 100, height: 100, x: 1100, y: 312, r: -2400, rx: 1230, ry: 433 },
+  { width: 100, height: 100, x: 1200, y: 312, r: -1200, rx: 1300, ry: 412 },
   { width: 100, height: 100, x: 1300, y: 312, r: 0, rx: 0, ry: 0 },
 ];
 

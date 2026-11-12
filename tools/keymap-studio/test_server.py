@@ -58,6 +58,46 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(replies[0][0], 409)
         self.assertEqual(run.call_count, 1)
 
+    def test_unpushed_count_without_upstream_checks_all_origin_branches(self):
+        calls = []
+
+        def fake_run(args, timeout=120):
+            calls.append(args)
+            if "rev-parse" in args:
+                return False, "", ""  # origin/<branch> does not exist
+            return True, "2", ""
+
+        with patch.object(serve, "run", side_effect=fake_run):
+            self.assertEqual(serve.unpushed_count("fresh"), 2)
+        self.assertIn("--remotes=origin", calls[-1])
+
+    def test_push_only_when_nothing_to_commit_but_commits_are_local(self):
+        ran = []
+
+        def fake_run(args, timeout=120):
+            ran.append(args[:2])
+            if args[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+                return True, "studio", ""
+            if args[:2] == ["git", "diff"]:
+                return True, "", ""  # nothing staged
+            if args[:2] == ["git", "rev-parse"]:
+                return True, "c" * 40, ""
+            return True, "", ""
+
+        instance, replies = handler({"message": "x"})
+        with patch.object(serve, "run", side_effect=fake_run), \
+                patch.object(serve, "unpushed_count", return_value=1):
+            instance.api_commit_push()
+        self.assertEqual(replies[0][0], 200)
+        self.assertIn(["git", "push"], ran)
+        self.assertNotIn(["git", "commit"], ran)
+
+        instance, replies = handler({"message": "x"})
+        with patch.object(serve, "run", side_effect=fake_run), \
+                patch.object(serve, "unpushed_count", return_value=0):
+            instance.api_commit_push()
+        self.assertEqual(replies[0][0], 400)
+
 
 if __name__ == "__main__":
     unittest.main()
