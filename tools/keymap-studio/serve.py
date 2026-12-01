@@ -12,6 +12,7 @@ to the loopback interface.
 """
 
 import argparse
+import collections
 import errno
 import getpass
 import json
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -113,6 +115,84 @@ def unpushed_count(branch):
     return int(out) if ok and out.isdigit() else 0
 
 
+BATTERY_HELPER = HERE / "battery_mac.py"
+BATTERY_PYTHON = HERE / ".venv" / "bin" / "python"
+KEYBOARD_NAME = "Eyelash Corne"
+
+
+class BatteryBridge:
+    """Runs battery_mac.py on first request and keeps its latest report.
+
+    The helper needs CoreBluetooth through pyobjc, which lives in .venv so the
+    server itself keeps running on a bare python3. serve.sh creates the venv.
+    """
+
+    RESTART_AFTER_S = 10
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.proc = None
+        self.report = None
+        self.started = float("-inf")
+
+    @staticmethod
+    def unavailable_reason():
+        if sys.platform != "darwin":
+            return "battery levels are read through macOS CoreBluetooth"
+        if not BATTERY_PYTHON.exists():
+            return "run serve.sh once to install the Bluetooth helper"
+        return None
+
+    def status(self):
+        reason = self.unavailable_reason()
+        if reason:
+            return {"state": "unavailable", "reason": reason, "levels": {}}
+        with self.lock:
+            stopped = self.proc is None or self.proc.poll() is not None
+            if stopped and time.monotonic() - self.started > self.RESTART_AFTER_S:
+                self._start()
+            return self.report or {"state": "starting", "levels": {}}
+
+    def _start(self):
+        self.started = time.monotonic()
+        self.proc = subprocess.Popen(
+            [str(BATTERY_PYTHON), "-I", str(BATTERY_HELPER), KEYBOARD_NAME],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        # Drain stderr as it comes so a chatty helper can never block on a full pipe.
+        errors = collections.deque(maxlen=5)
+        threading.Thread(target=errors.extend, args=(self.proc.stderr,), daemon=True).start()
+        threading.Thread(target=self._follow, args=(self.proc, errors), daemon=True).start()
+
+    def _follow(self, proc, errors):
+        for line in proc.stdout:
+            try:
+                report = json.loads(line)
+            except ValueError:
+                continue
+            with self.lock:
+                self.report = report
+        proc.wait()
+        with self.lock:
+            if self.proc is proc:
+                self.report = {
+                    "state": "error",
+                    "reason": errors[-1].strip() if errors else "the Bluetooth helper stopped",
+                    "levels": (self.report or {}).get("levels", {}),
+                }
+
+    def stop(self):
+        with self.lock:
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+
+
+BATTERY = BatteryBridge()
+
+
 class StudioHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store, must-revalidate")
@@ -138,6 +218,9 @@ class StudioHandler(SimpleHTTPRequestHandler):
             return
         if route == "/api/run":
             self.api_run_status()
+            return
+        if route == "/api/battery":
+            self._json(200, BATTERY.status())
             return
         if route == "/api/keymap":
             if not KEYMAP.is_file():
@@ -393,6 +476,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        BATTERY.stop()
         server.server_close()
 
 

@@ -1,4 +1,5 @@
 import { StudioClient } from "./client.js";
+import { BatteryMonitor } from "./battery.js";
 import { parseCombos, writeCombos, comboAppliesToLayer } from "./combos.js";
 import { parseKeymapLayerNames, parseKeyPositions } from "./keymap-layers.js";
 import { positionLabel } from "./labels.js";
@@ -126,12 +127,8 @@ $("dialog").querySelector("form").addEventListener("submit", (event) => {
   event.preventDefault();
   settleDialog?.(true);
 });
-// Escape is a "no". So is the dialog being closed from outside, but a late
-// `close` from the previous question must not answer the one open now.
+// Escape is a "no".
 $("dialog").addEventListener("cancel", () => settleDialog?.(false));
-$("dialog").addEventListener("close", () => {
-  if (!$("dialog").open) settleDialog?.(false);
-});
 
 const confirmDialog = (title, body, options = {}) => openDialog({ title, body, ...options });
 const promptDialog = (title, options = {}) =>
@@ -416,7 +413,7 @@ function activeLayout() {
   return layouts[state.layouts.activeLayoutIndex] ?? layouts[0];
 }
 
-// What is actually missing, so a connected keyboard never reads as unplugged.
+// Layers a combo can be scoped to: live names when connected, else the file's.
 function comboLayerEntries() {
   const rpc = state.keymap?.layers ?? [];
   if (rpc.length) return rpc.map((layer, index) => ({ index, name: layer.name || `Layer ${index}` }));
@@ -437,8 +434,8 @@ function resolveBoard() {
   return { layout: staticEyelashLayout(), rpcLayer: null, staticOnly: true };
 }
 
-// Why a connected keyboard is still showing the static board, or null when
-// there is nothing to explain.
+// Why a connected keyboard cannot be edited right now, or null when there is
+// nothing to explain.
 function boardGapText() {
   if (!client.connected || state.connecting) return null;
   if (state.locked) {
@@ -467,7 +464,7 @@ function renderKeyboard() {
   const layer = board.rpcLayer;
   const staticLabels = board.staticOnly;
 
-  const gap = staticLabels ? boardGapText() : null;
+  const gap = boardGapText();
   const note = $("board-note");
   note.hidden = !gap;
   if (gap) {
@@ -482,7 +479,6 @@ function renderKeyboard() {
 
   // Static keys only do something while a combo is picking positions.
   host.classList.toggle("inert", staticLabels && !state.comboDraft);
-  host.classList.toggle("picking", Boolean(state.comboDraft));
 
   const bounds = boardBounds(layout.keys);
 
@@ -891,8 +887,9 @@ const BINDING_ERRORS = ["ok", "invalid location", "invalid behavior", "invalid p
 
 async function applyBinding(binding) {
   // Captured up front: the selection can move while the request is in flight.
-  const layer = state.keymap.layers[state.layerIndex];
+  const layer = state.keymap?.layers[state.layerIndex];
   const position = state.keyPosition;
+  if (!layer || position === null) return; // unplugged or deselected meanwhile
   const behavior = state.behaviors.get(binding.behaviorId);
   const [p1] = paramSlots(behavior);
   // The firmware rejects usage 0 outright; catch it here so the reason is clear.
@@ -954,12 +951,14 @@ function toggleDraftPosition(position) {
 
 async function loadCombos() {
   try {
-    const res = await fetch("/api/keymap");
-    if (!res.ok) throw new Error((await res.json()).error ?? res.statusText);
-    const data = await res.json();
+    const data = await api("/api/keymap");
     state.keymapText = data.text;
     state.keymapPath = data.path;
     state.combos = parseCombos(data.text);
+    // Indices into the old list mean nothing for the list just read.
+    state.comboSelected = null;
+    state.comboDraft = null;
+    state.comboError = "";
     state.keymapLayerNames = parseKeymapLayerNames(data.text);
     state.usedBindings = scanUsedBindings(data.text);
     state.localBehaviors = scanLocalBehaviors(data.text);
@@ -969,36 +968,34 @@ async function loadCombos() {
     state.combos = [];
     log(`could not read keymap for combos: ${err.message}`, "error");
   }
-  renderCombos();
-  renderComboEditor();
+  refreshComboViews();
   renderBindingSheet();
-  renderKeyboard();
 }
 
+// Returns false, having said why, when the file could not be written.
 async function saveCombos() {
   if (state.keymapText === null) {
     log("keymap file was never loaded; refusing to write", "error");
     return false;
   }
-  const text = writeCombos(state.keymapText, state.combos);
-  const res = await fetch("/api/keymap", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
-  });
-  if (!res.ok) {
-    log(`combo save failed: ${(await res.json()).error ?? res.statusText}`, "error");
+  try {
+    // Only the combos node is ours. Start from the file as it is on disk now,
+    // so edits made in an editor since this page loaded are not written over.
+    const disk = await api("/api/keymap");
+    const text = writeCombos(disk.text, state.combos);
+    await api("/api/keymap", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    state.keymapText = text;
+  } catch (err) {
+    log(`combo save failed: ${err.message}`, "error");
     return false;
   }
-  state.keymapText = text;
   log("combos saved to the keymap file \u2014 open Firmware to build and flash", "ok");
   refreshRepoState();
   return true;
-}
-
-// Keycap label for combo chips (always BASE layout — combos are defined in devicetree).
-function positionGlyph(position) {
-  return positionLabel(position);
 }
 
 function renderCombos() {
@@ -1035,7 +1032,7 @@ function renderCombos() {
       }));
       const chip = document.createElement("span");
       chip.className = "chip";
-      chip.textContent = positionGlyph(position);
+      chip.textContent = positionLabel(position);
       chip.title = `position ${position} (${positionLabel(position)})`;
       keys.append(chip);
     });
@@ -1063,9 +1060,7 @@ function renderCombos() {
       state.comboSelected = index === state.comboSelected ? null : index;
       state.comboDraft = null;
       state.comboError = "";
-      renderCombos();
-      renderComboEditor();
-      renderKeyboard();
+      refreshComboViews();
     });
 
     const edit = document.createElement("button");
@@ -1077,19 +1072,16 @@ function renderCombos() {
       state.comboDraft = { ...combo, keyPositions: [...combo.keyPositions], layers: [...combo.layers] };
       state.comboError = "";
       state.keyPosition = null;
-      renderCombos();
-      renderComboEditor();
-      renderKeyboard();
-      renderInspector();
+      refreshComboViews();
     });
     row.append(edit);
 
     const remove = document.createElement("button");
     remove.className = "danger combo-edit";
     remove.textContent = "Delete";
-    remove.addEventListener("click", async (event) => {
+    remove.addEventListener("click", (event) => {
       event.stopPropagation();
-      await deleteCombo(combo);
+      deleteCombo(combo);
     });
     row.append(remove);
 
@@ -1194,32 +1186,40 @@ function renderComboEditor() {
   const positions = document.createElement("div");
   positions.className = "combo-field wide";
   positions.append(Object.assign(document.createElement("span"), {
-textContent: "Keys \u2014 click them on the board, or type positions (0\u201347)",
+    textContent: "Keys \u2014 click them on the board, or type positions (0\u201347)",
   }));
   const posInput = document.createElement("input");
   posInput.placeholder = "e.g. 23 24";
   posInput.value = draft.keyPositions.join(" ");
-  posInput.addEventListener("change", () => {
-    draft.keyPositions = parseKeyPositions(posInput.value);
-    renderKeyboard();
-    renderComboEditor();
-  });
   positions.append(posInput);
   const chips = document.createElement("div");
   chips.className = "combo-keys editing";
-  if (!draft.keyPositions.length) {
-    chips.append(Object.assign(document.createElement("span"), {
-      className: "empty", textContent: "No keys yet \u2014 click two or more on the board above.",
-    }));
-  }
-  draft.keyPositions.forEach((position, i) => {
-    if (i) chips.append(Object.assign(document.createElement("span"), { className: "plus", textContent: "+" }));
-    const chip = document.createElement("button");
-    chip.className = "chip removable";
-    chip.textContent = `${positionGlyph(position)} (${position})`;
-    chip.title = "remove";
-    chip.addEventListener("click", () => toggleDraftPosition(position));
-    chips.append(chip);
+  const renderChips = () => {
+    chips.textContent = "";
+    if (!draft.keyPositions.length) {
+      chips.append(Object.assign(document.createElement("span"), {
+        className: "empty", textContent: "No keys yet \u2014 click two or more on the board above.",
+      }));
+    }
+    draft.keyPositions.forEach((position, i) => {
+      if (i) chips.append(Object.assign(document.createElement("span"), { className: "plus", textContent: "+" }));
+      const chip = document.createElement("button");
+      chip.className = "chip removable";
+      chip.textContent = `${positionLabel(position)} (${position})`;
+      chip.title = "remove";
+      chip.addEventListener("click", () => toggleDraftPosition(position));
+      chips.append(chip);
+    });
+  };
+  renderChips();
+  // `change` fires as focus leaves the field, often because Save is being
+  // clicked. Rebuilding the whole form here would pull that button out from
+  // under the click, so only the chips and the board are refreshed.
+  posInput.addEventListener("change", () => {
+    draft.keyPositions = parseKeyPositions(posInput.value);
+    posInput.value = draft.keyPositions.join(" ");
+    renderChips();
+    renderKeyboard();
   });
   positions.append(chips);
   host.append(positions);
@@ -1693,7 +1693,9 @@ async function refreshRepoState() {
         : "Skip the commit and use the build of the commit already pushed";
     apply.pendingWork = repo.keymapDirty || repo.unpushed > 0;
     // A finished push stays reported as done; only an idle step tracks the file.
-    if (!apply.sha) {
+    if (stepIs("commit", "failed")) {
+      // Leave the failure on screen until the next attempt replaces it.
+    } else if (!apply.sha) {
       setStep("commit", apply.pendingWork ? "active" : "", repo.keymapDirty
         ? "The keymap file has changes that are not committed yet."
         : pushOnly
@@ -1711,9 +1713,11 @@ async function refreshRepoState() {
 }
 
 async function pollBuild() {
-  if (!apply.sha) return;
+  const sha = apply.sha;
+  if (!sha) return;
   try {
-    const build = await api(`/api/run?sha=${apply.sha}`);
+    const build = await api(`/api/run?sha=${sha}`);
+    if (apply.sha !== sha) return; // answer for a build that has been replaced
     if (build.state === "pending") {
       const waited = Math.round((Date.now() - apply.startedAt) / 1000);
       // GitHub normally queues a run within seconds of a push.
@@ -1738,11 +1742,6 @@ async function pollBuild() {
       const took = Math.round((Date.now() - apply.startedAt) / 1000);
       setStep("build", "done", `Build succeeded in ${took}s.`);
       setStepLink("build", build.url, `run ${build.runId}`);
-      apply.flashLeftDone = false;
-      apply.flashRightDone = false;
-      apply.settingsResetLeftDone = false;
-      apply.settingsResetRightDone = false;
-      apply.settingsResetSkipped = false;
       if (apply.mode === "firmware") {
         apply.settingsResetSkipped = true;
         $("do-skip-reset").disabled = true;
@@ -1769,6 +1768,7 @@ async function pollBuild() {
       log(`CI build ${build.conclusion}`, "error");
     }
   } catch (err) {
+    if (apply.sha !== sha) return;
     apply.buildFailed = true;
     setStep("build", "failed", err.message);
     addBuildRetry();
@@ -1796,6 +1796,7 @@ function addBuildRetry() {
 function watchBootloader() {
   if (apply.bootloaderTimer) return;
   apply.bootloaderTimer = setInterval(async () => {
+    if (document.hidden) return; // nobody is looking; skip the git and disk checks
     const repo = await api("/api/repo").catch(() => null);
     const mounted = Boolean(repo?.bootloader);
     const ready = mounted && apply.runId;
@@ -1838,8 +1839,6 @@ function skipSettingsReset() {
   if (!apply.runId || apply.mode === "firmware") return;
   $("do-skip-reset").disabled = true;
   apply.settingsResetSkipped = true;
-  apply.settingsResetLeftDone = false;
-  apply.settingsResetRightDone = false;
   setStep("reset-left", "done", "Skipped — saved keybinds kept.");
   setStep("reset-right", "done", "Skipped.");
   setStep("flash-left", "active");
@@ -1924,9 +1923,6 @@ async function flashFirmwareHalf(half) {
     });
     setStep(step, "done", `Flashed ${result.flashed}.`);
     log(`flashed ${half} half (${result.flashed})`, "ok");
-    if (half === "left") apply.flashLeftDone = true;
-    else apply.flashRightDone = true;
-    updateFirmwareBadge();
     if (half === "left") {
       apply.flashLeftDone = true;
       if (apply.mode === "firmware") {
@@ -1943,6 +1939,7 @@ async function flashFirmwareHalf(half) {
         log("right firmware flashed");
       }
     }
+    updateFirmwareBadge();
   } catch (err) {
     setStep(step, "failed", err.message);
     log(err.message, "error");
@@ -1955,6 +1952,11 @@ function startBuild(sha, mode) {
   apply.mode = mode;
   apply.runId = null;
   apply.buildFailed = false;
+  apply.flashLeftDone = false;
+  apply.flashRightDone = false;
+  apply.settingsResetLeftDone = false;
+  apply.settingsResetRightDone = false;
+  apply.settingsResetSkipped = false;
   apply.startedAt = Date.now();
   document.querySelector("#apply-steps .step-retry")?.remove();
   setStep("build", "active", "Looking for the GitHub Actions build\u2026");
@@ -2050,6 +2052,63 @@ function renderDevice() {
     el.dataset.state = "on";
   }
 }
+
+// --- battery ----------------------------------------------------------------
+
+// Battery levels come from serve.py over Bluetooth, not the Studio serial
+// link, so they show whether or not Studio is connected. See battery.js.
+const battery = new BatteryMonitor(renderBattery);
+
+function batteryCell(side, level) {
+  const cell = document.createElement("span");
+  cell.className = "cell";
+  cell.dataset.level = level == null ? "unknown" : level <= 10 ? "critical" : level <= 20 ? "low" : "ok";
+  const label = document.createElement("span");
+  label.className = "side";
+  label.textContent = side === "left" ? "L" : side === "right" ? "R" : side;
+  const gauge = document.createElement("span");
+  gauge.className = "gauge";
+  gauge.style.setProperty("--fill", String((level ?? 0) / 100));
+  const value = document.createElement("span");
+  value.className = "value";
+  value.textContent = level == null ? "\u2014" : `${level}%`;
+  cell.append(label, gauge, value);
+  return cell;
+}
+
+// Why the gauges are missing or stale, in words for the tooltip.
+const BATTERY_STATES = {
+  starting: "Starting the Bluetooth helper\u2026",
+  searching: "Looking for the keyboard among this Mac's Bluetooth devices\u2026",
+  away: "Keyboard not connected to this Mac (asleep or on another profile)",
+  denied: "Bluetooth access denied \u2014 allow your terminal in System Settings \u203a Privacy & Security \u203a Bluetooth, then restart serve.sh",
+  "bluetooth-off": "Bluetooth is turned off on this Mac",
+};
+
+function renderBattery({ state, name, levels, reason }) {
+  const el = $("battery");
+  el.hidden = state === "unavailable";
+  el.dataset.state = state;
+  el.replaceChildren();
+  const why = BATTERY_STATES[state] || reason || state;
+  if (levels.size === 0) {
+    el.textContent = state === "starting" || state === "searching" ? "Battery\u2026" : "Battery";
+    el.title = why;
+    return;
+  }
+  // Left first, then right, then anything else a bigger split might report.
+  const order = (side) => (side === "left" ? 0 : side === "right" ? 1 : 2);
+  const sides = [...levels.keys()].sort((a, b) => order(a) - order(b));
+  for (const side of sides) el.append(batteryCell(side, levels.get(side)));
+  const summary = sides
+    .map((side) => `${side} ${levels.get(side) == null ? "\u2014" : `${levels.get(side)}%`}`)
+    .join(", ");
+  el.title = state === "on"
+    ? `${name || "Keyboard"}: ${summary}. Click to refresh.`
+    : `${why}. Last seen: ${summary}`;
+}
+
+$("battery").addEventListener("click", () => battery.poll());
 
 $("connect").addEventListener("click", async () => {
   if (state.connecting || client.connected) return;
@@ -2258,9 +2317,10 @@ client.addEventListener("notification", (event) => {
 // The board is sized from its column, which also changes when the inspector
 // wraps below it or a scrollbar appears, not only when the window resizes.
 new ResizeObserver(() => fitBoard()).observe(document.querySelector(".stage"));
-window.addEventListener("focus", () => { refreshRepoState(); });
+window.addEventListener("focus", refreshRepoState);
 
 setConnectedUi(false);
+battery.start();
 
 // Combos come from the keymap file, so they load whether or not a keyboard
 // is connected.

@@ -6,3 +6,6 @@ build/
 config/eyelash_corne.json
 # Vendored third-party sources are committed under vendor/
 __pycache__/
+
+# Keymap Studio battery helper venv (created by serve.sh)
+tools/keymap-studio/.venv/

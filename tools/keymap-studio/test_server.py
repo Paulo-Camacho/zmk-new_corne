@@ -12,6 +12,10 @@ SPEC = importlib.util.spec_from_file_location("corne_studio_server", Path(__file
 serve = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(serve)
 
+BATTERY_SPEC = importlib.util.spec_from_file_location("corne_battery_mac", Path(__file__).with_name("battery_mac.py"))
+battery_mac = importlib.util.module_from_spec(BATTERY_SPEC)
+BATTERY_SPEC.loader.exec_module(battery_mac)
+
 
 def handler(payload=None, path="/"):
     instance = object.__new__(serve.StudioHandler)
@@ -97,6 +101,35 @@ class PipelineTests(unittest.TestCase):
                 patch.object(serve, "unpushed_count", return_value=0):
             instance.api_commit_push()
         self.assertEqual(replies[0][0], 400)
+
+
+
+class BatteryTests(unittest.TestCase):
+    def test_level_characteristics_map_to_halves(self):
+        self.assertEqual(battery_mac.side_for(""), "left")
+        self.assertEqual(battery_mac.side_for(None), "left")
+        self.assertEqual(battery_mac.side_for("Peripheral 0"), "right")
+        self.assertEqual(battery_mac.side_for("Peripheral 1"), "peripheral 1")
+
+    def test_zero_level_means_no_reading_yet(self):
+        self.assertIsNone(battery_mac.level_from(b"\x00"))
+        self.assertIsNone(battery_mac.level_from(b""))
+        self.assertIsNone(battery_mac.level_from(b"\xff"))
+        self.assertEqual(battery_mac.level_from(b"\x57"), 87)
+
+    def test_bridge_reports_unavailable_without_helper_venv(self):
+        bridge = serve.BatteryBridge()
+        with patch.object(serve, "BATTERY_PYTHON", Path("/nonexistent/python")), \
+                patch.object(serve.sys, "platform", "darwin"):
+            status = bridge.status()
+        self.assertEqual(status["state"], "unavailable")
+        self.assertIsNone(bridge.proc)
+
+    def test_battery_route_returns_bridge_status(self):
+        instance, replies = handler(path="/api/battery")
+        with patch.object(serve.BATTERY, "status", return_value={"state": "on", "levels": {"left": 80}}):
+            instance.do_GET()
+        self.assertEqual(replies, [(200, {"state": "on", "levels": {"left": 80}})])
 
 
 if __name__ == "__main__":

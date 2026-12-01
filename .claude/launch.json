@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "keymap-studio",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": ["tools/keymap-studio/serve.py", "8181"],
+      "port": 8181
+    }
+  ]
+}

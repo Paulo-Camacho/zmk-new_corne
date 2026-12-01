@@ -204,6 +204,46 @@ input::placeholder { color: var(--faint); }
 .device[data-state="locked"]::before { background: var(--warn); }
 .device[data-state="busy"]::before { background: var(--warn); animation: pulse 1s infinite; }
 
+/* Battery: one compact gauge per half. */
+.battery { display: inline-flex; align-items: center; gap: 12px; font-size: 12px; color: var(--muted); }
+.battery .cell { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
+.battery .side { font-weight: 600; color: var(--text-2); }
+.battery .gauge {
+  position: relative;
+  width: 20px;
+  height: 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+}
+.battery .gauge::before {
+  content: "";
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 1px;
+  width: calc((100% - 2px) * var(--fill, 0));
+  border-radius: 1px;
+  background: var(--accent);
+}
+.battery .gauge::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: 2px;
+  width: 2px;
+  height: 3px;
+  border-radius: 0 1px 1px 0;
+  background: var(--line-strong);
+}
+.battery .value { color: var(--text); min-width: 3ch; }
+.battery [data-level="low"] .gauge::before { background: var(--warn); }
+.battery [data-level="low"] .value { color: var(--warn); }
+.battery [data-level="critical"] .gauge::before { background: var(--danger); }
+.battery [data-level="critical"] .value { color: var(--danger); }
+.battery [data-level="unknown"] .value { color: var(--faint); }
+.battery:not([data-state="on"]) .cell { opacity: .5; }
+.battery[data-state="denied"], .battery[data-state="error"] { color: var(--warn); }
+
 .group { display: flex; align-items: center; gap: 8px; }
 .topbar .group { padding-right: 8px; margin-right: 2px; border-right: 1px solid var(--line); }
 
@@ -378,8 +418,6 @@ main {
 /* Offline the board is a picture of the layout, not something to click. */
 .keyboard.inert .key { cursor: default; }
 .keyboard.inert .key:hover { border-color: var(--line); }
-.keyboard.picking .key { cursor: pointer; }
-.keyboard.picking .key:hover { border-color: var(--accent); }
 
 .key.selected {
   background: var(--accent);

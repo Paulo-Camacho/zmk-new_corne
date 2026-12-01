@@ -44,6 +44,10 @@ Run the tests (no hardware or server needed):
 node tools/keymap-studio/test.js
 ```
 
+```bash
+python3 tools/keymap-studio/test_server.py
+```
+
 If the port is already taken, free it or use another:
 
 ```bash
@@ -124,6 +128,27 @@ Edits made here live in the keyboard's settings partition and **override**
 file as the source of truth: once you settle on a layout, mirror the change back
 into it and rebuild, or a later `settings_reset` flash will silently undo your work.
 
+## Battery
+
+The top bar shows both halves' charge (`L` left, `R` right) whenever the keyboard
+is connected to this Mac over Bluetooth. Nothing to click or pair; it refreshes
+every 15 seconds, and clicking it refreshes now.
+
+Chrome's Web Bluetooth can't do this on macOS: its device chooser skips keyboards
+the system already holds as HID devices. So `serve.py` runs `battery_mac.py`, which
+asks CoreBluetooth for the connected keyboard and reads its Battery services, and
+the page polls `/api/battery`. Typing is unaffected.
+
+- `serve.sh` installs the helper's one dependency (`pyobjc-framework-CoreBluetooth`)
+  into `tools/keymap-studio/.venv` on first run.
+- macOS asks once to allow Bluetooth for your terminal app. If you declined, enable
+  it in System Settings › Privacy & Security › Bluetooth and restart `serve.sh`.
+- No firmware change is needed: the left half re-publishes the right half's level
+  (`CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_PROXY`). The right half shows `—`
+  until the left half has fetched its first reading.
+- Dimmed gauges mean the keyboard dropped off (asleep, or on another BT profile);
+  they show the last levels seen.
+
 ## Typing test
 
 **Test keys** (above the board, while connected) listens to the browser's keyboard events —
@@ -203,8 +228,8 @@ The app needs one-time GitHub CLI authentication (`gh auth login -h github.com`)
 to read Actions artifacts. It will show an authentication error if that login is
 missing or expired. It cannot press the keyboard's physical reset button or tell
 left and right bootloader drives apart, so confirm the connected half before
-flashing. macOS may still require a separate battery viewer to display both
-reported levels.
+flashing. macOS's own Bluetooth menu shows only the left half's level; the
+studio's top bar shows both (see [Battery](#battery)).
 
 ## Layout
 
@@ -215,6 +240,8 @@ reported levels.
 | `messages.js` | Encoders and decoders for the `zmk.core` / `zmk.behaviors` / `zmk.keymap` subsystems |
 | `client.js` | WebSerial transport, request queue, response correlation, notifications |
 | `keycodes.js` | HID usage tables and the `(mods << 24) \| (page << 16) \| id` keycode packing |
+| `battery.js` | Polls `/api/battery` for the top-bar battery gauges |
+| `battery_mac.py` | macOS CoreBluetooth helper that reads both halves' Battery services |
 | `app.js` | UI: layer list, physical-layout key grid, binding inspector |
 | `combos.js` | Parses and rewrites the `combos` node of the .keymap devicetree |
 | `bindings.js` | Binding reference data, plus scanners for behaviors the keymap defines and uses |
