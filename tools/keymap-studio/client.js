@@ -1,12 +1,16 @@
-// WebSerial transport plus request/response correlation for the ZMK Studio RPC.
+// USB/Bluetooth transports and request/response correlation for ZMK Studio.
 
 import { frame, Unframer } from "./framing.js";
 import { encodeRequest, decodeResponse } from "./messages.js";
+import { BluetoothTransport } from "./bluetooth.js";
 
 export class StudioClient extends EventTarget {
   constructor() {
     super();
     this.port = null;
+    this.bluetooth = null;
+    this.transport = null;
+    this.connectionEpoch = 0;
     this.writer = null;
     this.nextRequestId = 1;
     this.pending = new Map();
@@ -23,7 +27,21 @@ export class StudioClient extends EventTarget {
   }
 
   get connected() {
-    return this.port !== null;
+    return this.writer !== null;
+  }
+
+  async connectBluetooth() {
+    const link = new BluetoothTransport(
+      (bytes) => this.unframer.push(bytes),
+      (error) => { this.emit("error", error); this.disconnect(); },
+    );
+    this.unframer.reset();
+    await link.connect();
+    this.bluetooth = link;
+    this.transport = "bluetooth";
+    this.connectionEpoch++;
+    this.writer = { write: (bytes) => link.write(bytes) };
+    this.emit("connected");
   }
 
   async connect(baudRate = 115200) {
@@ -32,6 +50,9 @@ export class StudioClient extends EventTarget {
     }
     const port = await navigator.serial.requestPort();
     await port.open({ baudRate });
+    this.unframer.reset();
+    this.transport = "usb";
+    this.connectionEpoch++;
     this.port = port;
     this.writer = port.writable.getWriter();
     this.readLoop();
@@ -40,14 +61,21 @@ export class StudioClient extends EventTarget {
 
   async disconnect() {
     const port = this.port;
-    if (!port) return;
+    const bluetooth = this.bluetooth;
+    if (!port && !bluetooth) return;
     this.port = null;
-    try { await this.writer?.close(); } catch { /* port may already be gone */ }
+    this.bluetooth = null;
+    this.transport = null;
+    this.connectionEpoch++;
+    const writer = this.writer;
     this.writer = null;
-    try { await this.reader?.cancel(); } catch { /* ditto */ }
-    try { await port.close(); } catch { /* ditto */ }
     for (const { reject } of this.pending.values()) reject(new Error("disconnected"));
     this.pending.clear();
+    if (bluetooth) await bluetooth.disconnect();
+    try { await writer?.close?.(); } catch { /* port may already be gone */ }
+    try { await this.reader?.cancel(); } catch { /* ditto */ }
+    try { await port?.close(); } catch { /* ditto */ }
+    this.unframer.reset();
     this.emit("disconnected");
   }
 
@@ -102,8 +130,9 @@ export class StudioClient extends EventTarget {
   }
 
   request(subsystem, body, timeoutMs = 5000) {
+    const epoch = this.connectionEpoch;
     const run = async () => {
-      if (!this.writer) throw new Error("not connected");
+      if (!this.writer || epoch !== this.connectionEpoch) throw new Error("not connected to the original editor session");
       const requestId = this.nextRequestId++;
       const bytes = frame(encodeRequest(requestId, subsystem, body));
 
@@ -118,7 +147,15 @@ export class StudioClient extends EventTarget {
         });
       });
 
-      await this.writer.write(bytes);
+      // Attach a rejection handler before a slow Bluetooth write can time out.
+      answer.catch(() => {});
+      try {
+        await this.writer.write(bytes);
+      } catch (error) {
+        const pending = this.pending.get(requestId);
+        this.pending.delete(requestId);
+        pending?.reject(error);
+      }
       return answer;
     };
 

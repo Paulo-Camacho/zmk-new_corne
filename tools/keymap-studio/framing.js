@@ -25,6 +25,10 @@ export class Unframer {
   constructor(onFrame, onWarning = () => {}) {
     this.onFrame = onFrame;
     this.onWarning = onWarning;
+    this.reset();
+  }
+
+  reset() {
     this.state = IDLE;
     this.buf = [];
   }

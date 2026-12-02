@@ -1,8 +1,9 @@
 # Corne Keymap Studio
 
-A local, zero-dependency client for editing this keyboard's keymap over USB while
-it is plugged in. Changes take effect on the next keypress; nothing is written to
-flash until you press **Save to keyboard**.
+A local client that detects this keyboard over Bluetooth on Linux and macOS,
+shows each half's battery, and edits its live keymap over Bluetooth (Linux) or USB. Keymap changes
+take effect on the next keypress; nothing is written to flash until you press
+**Save to keyboard**.
 
 No `npm install`, no bundler, no `node_modules`, and nothing is fetched at runtime —
 consistent with the vendoring policy in [VENDOR.md](../../VENDOR.md).
@@ -11,8 +12,12 @@ consistent with the vendoring policy in [VENDOR.md](../../VENDOR.md).
 
 - Left half flashed with the **studio** firmware (`eyelash_corne_studio_left` in
   [`build.yaml`](../../build.yaml): `CONFIG_ZMK_STUDIO=y`, snippet `studio-rpc-usb-uart`).
-- A Chromium-based browser (Chrome or Edge). WebSerial is not available in Firefox or Safari.
-- Python 3, only to serve the directory over `http://localhost` — WebSerial requires a
+- For USB editing: a Chromium-based browser (Chrome or Edge). WebSerial is not available in Firefox or Safari.
+- For Bluetooth editing on Linux: BlueZ and Python GObject/Gio (`python-gobject`
+  on Arch/Omarchy, `python3-gi` on Debian/Ubuntu), plus
+  `CONFIG_ZMK_STUDIO_TRANSPORT_BLE=y` on the central. The current studio firmware
+  already enables this by default; the setting is now explicit in the left config.
+- Python 3 to serve the directory over `http://localhost` — WebSerial requires a
   secure context, and `file://` does not qualify.
 
 ## Running it
@@ -21,15 +26,20 @@ From the repository root:
 
 ```bash
 # start the app and open your default browser (http://localhost:8181/)
-tools/keymap-studio/serve.sh
+run
 
 # or pick a different port
-tools/keymap-studio/serve.sh 9000
+run 9000
 
 ```
 
 Leave that terminal running — it is the server. `Ctrl-C` stops it. To serve the
 page without opening a browser, run `python3 tools/keymap-studio/serve.py`.
+
+`run` is available in this checkout through the project `.mise.toml` and mise's
+shell integration. On a new machine, review the config and run
+`mise trust .mise.toml` once. Without mise, use `./bin/run` from the repository
+root instead. Arguments such as a port number or `--help` are passed through.
 
 Equivalent invocations, if you prefer:
 
@@ -42,10 +52,11 @@ Run the tests (no hardware or server needed):
 
 ```bash
 node tools/keymap-studio/test.js
+node tools/keymap-studio/test_client.mjs
 ```
 
 ```bash
-python3 tools/keymap-studio/test_server.py
+python3 -m unittest discover -s tools/keymap-studio -p 'test*.py'
 ```
 
 If the port is already taken, free it or use another:
@@ -75,25 +86,44 @@ mount it yourself: `udisksctl mount -b /dev/sdX` (`lsblk` shows which device).
 
 ## Use
 
-Plug the **left** half in over USB, open the page, click **Connect**, and pick the
+Open the page to see the Bluetooth connection and both batteries automatically.
+On Linux, click **Edit over Bluetooth** in the keyboard card to load the live layers and edit
+keys without a cable. Changes, Save, Undo unsaved, Refresh keymap, and the typing test work
+through the same Studio protocol as USB. Bluetooth editing uses the local
+server's native BlueZ connection; it requires no browser Bluetooth chooser.
+Only one tab may hold the Bluetooth editor at once. Disconnecting the editor
+leaves the keyboard's typing connection intact.
+
+For USB editing, plug the **left** half in, click **Use USB instead**, and pick the
 keyboard's serial port from the browser prompt (on macOS it appears as a
 `usbmodem` device; there are usually two — the studio RPC port is the one that
 answers, so if the first choice times out, try the other).
 
+If USB power is attached while editing over Bluetooth, select Bluetooth output
+on the keyboard (`&out OUT_BLE`). ZMK serves Studio on the selected output.
+If Studio does not respond, the app closes its editor session and explains this
+instead of leaving a half-open connection. Native Bluetooth editing currently
+supports Linux; macOS retains Bluetooth battery monitoring and USB editing.
+
 Then:
 
 - Pick a layer from the tabs above the board, click a key, choose a behavior and
-  its parameters in the panel on the right, then **Apply**.
-- The top bar shows **Unsaved** while the device holds edits in RAM.
-- **Save to keyboard** persists them to flash; **Discard** reverts to what is in flash.
-- Layers can be added, renamed, reordered and removed from the **Layer** menu.
+  its parameters in the panel on the right, then **Apply to keyboard**.
+- The top bar shows **Unsaved changes** while the device holds edits in RAM.
+- **Save to keyboard** persists them to flash; **Undo unsaved** restores the last saved keymap.
+- Layers can be added, renamed, reordered and removed from **Manage layers**.
 - Without a keyboard the board shows the static base layout from the repo, which
   is all the Combos and Firmware tabs need.
 - Results appear as a short toast; the full activity log opens from the status
   bar at the bottom.
 
-Below the board, three tabs: **Combos**, **Firmware** (commit, build, flash) and
-**Reference** (binding syntax). A dot on the Firmware tab means something there
+The top navigation separates **Keymap** (live key editing), **Combos** (chorded
+actions), **Firmware** (commit, build, install), and **Guide & reference**
+(workflow explanations, battery help, and binding syntax). Each workspace shows
+only its relevant tools. Advanced shortcut modifiers and firmware resets are
+available in expandable sections. The keyboard can be navigated with arrow keys
+and activated with Enter or Space; the main navigation also supports arrow keys.
+A dot on the Firmware tab means something there
 needs attention: uncommitted keymap changes, a build running, firmware ready to
 flash, or a failed build.
 
@@ -111,7 +141,7 @@ every other edit in this tool, which is live.
   (numbered in press order) and fill in the binding, e.g. `&kp ESCAPE`. You do
   **not** need USB for this: **New combo** shows a static Eyelash Corne layout from
   the repo, and you can type positions manually (e.g. `23 24`) if you prefer.
-- The **Reference** tab lists every standard ZMK binding with its parameters and
+- The **Guide & reference** workspace lists every standard ZMK binding with its parameters and
   an example, filters as you type, tags which ones the connected firmware reports and which your keymap
   already uses, and adds the custom behaviors your keymap declares (`&rsr_vol`,
   `&rsr_trans`). **Use** drops one into the binding field.
@@ -130,24 +160,51 @@ into it and rebuild, or a later `settings_reset` flash will silently undo your w
 
 ## Battery
 
-The top bar shows both halves' charge (`L` left, `R` right) whenever the keyboard
-is connected to this Mac over Bluetooth. Nothing to click or pair; it refreshes
-every 15 seconds, and clicking it refreshes now.
+The keyboard card shows **Connected via Bluetooth** and separate **Left half**
+and **Right half** battery gauges whenever Eyelash Corne is connected to this
+laptop. The page checks status every five seconds. Clicking the batteries checks
+the latest report immediately. Bluetooth detection does not require USB or a
+browser device chooser. Connecting the editor loads the live keymap separately.
 
-Chrome's Web Bluetooth can't do this on macOS: its device chooser skips keyboards
-the system already holds as HID devices. So `serve.py` runs `battery_mac.py`, which
-asks CoreBluetooth for the connected keyboard and reads its Battery services, and
-the page polls `/api/battery`. Typing is unaffected.
+`serve.py` selects a native helper, and the page polls `/api/battery`:
 
-- `serve.sh` installs the helper's one dependency (`pyobjc-framework-CoreBluetooth`)
-  into `tools/keymap-studio/.venv` on first run.
-- macOS asks once to allow Bluetooth for your terminal app. If you declined, enable
-  it in System Settings › Privacy & Security › Bluetooth and restart `serve.sh`.
+- **Linux:** `battery_linux.py` reads BlueZ through `busctl` (included with systemd,
+  including on Omarchy). It uses the existing Bluetooth connection, reads both
+  Battery services, and identifies the right half by ZMK's `Peripheral 0`
+  descriptor. It requires no Python packages, pairing changes, or root access in
+  a normal desktop session. Renaming the device's Bluetooth alias is supported.
+- **macOS:** `battery_mac.py` uses CoreBluetooth because Chrome's Bluetooth chooser
+  skips keyboards already held by the system as HID devices. `serve.sh` installs
+  `pyobjc-framework-CoreBluetooth` into `tools/keymap-studio/.venv` on first run.
+  Allow Bluetooth for your terminal app in System Settings › Privacy & Security
+  › Bluetooth if prompted, then restart `serve.sh`.
 - No firmware change is needed: the left half re-publishes the right half's level
   (`CONFIG_ZMK_SPLIT_BLE_CENTRAL_BATTERY_LEVEL_PROXY`). The right half shows `—`
   until the left half has fetched its first reading.
 - Dimmed gauges mean the keyboard dropped off (asleep, or on another BT profile);
-  they show the last levels seen.
+  they show the last levels seen, with a last-read time when available.
+- A connected keyboard remains visible even if battery reads are unavailable.
+  Missing readings show `—`; Bluetooth errors and unsupported platforms stay
+  visible with an explanation instead of hiding the keyboard.
+
+### Charging and USB power
+
+Each half has a power label below its percentage: **USB powered**, **On battery**,
+or **Power status unavailable**. The label reports the hardware's VBUS detector.
+The nice!nano v2 charger status signal only drives its charge LED, so software
+cannot distinguish active charging from a full battery. See the controller's
+[official schematic](https://nicekeyboards.com/docs/nice-nano/pinout-schematic/).
+The app therefore labels USB power explicitly and preserves an unknown charging
+state instead of deriving one from the battery percentage.
+
+This telemetry needs a one-time build and flash of **both** halves with
+`CONFIG_CORNE_POWER_TELEMETRY=y` (enabled in both shield configs). Keep saved
+settings; a settings reset is not required. The local module in
+`src/power_telemetry.c` relays the right half's power state to the left and
+exposes a read-only encrypted GATT characteristic. Until the firmware is flashed,
+percentages and Bluetooth editing still work, and power labels remain unavailable.
+The right state expires after 65 seconds without a report. Offline readings are
+marked as last seen. macOS reads the same telemetry when present.
 
 ## Typing test
 
@@ -184,7 +241,7 @@ in the Studio settings partition. To wipe combos and leave layer bindings alone:
 1. In the Combos panel, delete every combo (or remove the whole `combos` node in the
    file) and save.
 2. **Commit & push**, wait for CI.
-3. On the Firmware steps, click **Skip** (do **not** flash
+3. On the Firmware steps, click **Keep settings & continue** (do **not** flash
    `settings_reset`).
 4. **Flash left** and **Flash right** from that build.
 
@@ -211,25 +268,53 @@ Needs `git` and an authenticated `gh` CLI.
 ## Flashing a firmware change already pushed to GitHub
 
 The **Firmware** tab can also use the CI build of the current
-commit without making another keymap commit. This is the path for changes such as
-the left-half battery reporting settings:
+commit without making another keymap commit. This is the path for firmware code
+changes such as per-half USB power reporting. Commit and push those source
+changes first: the website's **Commit & push** button only stages
+`config/eyelash_corne.keymap`, so it does not publish changes to firmware code.
+**Use existing build** cannot include uncommitted local changes.
 
-1. Start the local app with `tools/keymap-studio/serve.sh` and open
+For this power update, the firmware files can be published from the repository
+root with these commands (use a development branch rather than protected `main`):
+
+```bash
+git add CMakeLists.txt Kconfig src/power_telemetry.c zephyr/module.yml \
+  boards/shields/eyelash_corne/eyelash_corne_left.conf \
+  boards/shields/eyelash_corne/eyelash_corne_right.conf
+git commit -m "Report USB power for both keyboard halves"
+git push
+```
+
+These commands publish the firmware update; the local app changes can remain in
+your checkout. If the firmware changes were already committed, just push that
+commit instead.
+
+1. Start the local app with `run` and open
    `http://localhost:8181/` in a browser.
-2. Open the **Firmware** tab and click **Use latest build**. The app selects the GitHub Actions run
+2. Open **Firmware** and click **Use existing build**. The app selects the GitHub Actions run
    for that exact pushed commit and waits for a successful build.
 3. Connect the **left** half over USB and double-tap its reset button. When the
    `NICENANO` bootloader drive appears, click **Flash left** and confirm that the
    connected half is the left one. The app downloads and copies only
-   `eyelash_corne_studio_left.uf2`. No settings reset or right-half flash is
-   needed for the battery reporting change.
+   `eyelash_corne_studio_left.uf2`.
+4. For the per-half USB power update, connect the **right** half by USB,
+   double-tap reset, mount its `NICENANO` drive, then choose **Flash right**.
+   Both halves need this update, even if the page calls the right update optional.
+   Keep saved settings; do not flash `settings_reset`.
+5. Reconnect over Bluetooth and refresh the page to see each half's power label.
+
+Locally built files in `build/power-telemetry/` are separate from GitHub builds;
+the website cannot install them directly. To use those files now, copy
+`eyelash_corne_studio_left.uf2` to the left half's `NICENANO` drive and
+`eyelash_corne_right.uf2` to the right half's drive, entering the bootloader on
+each half as described above.
 
 The app needs one-time GitHub CLI authentication (`gh auth login -h github.com`)
 to read Actions artifacts. It will show an authentication error if that login is
 missing or expired. It cannot press the keyboard's physical reset button or tell
 left and right bootloader drives apart, so confirm the connected half before
 flashing. macOS's own Bluetooth menu shows only the left half's level; the
-studio's top bar shows both (see [Battery](#battery)).
+studio's keyboard card shows both (see [Battery](#battery)).
 
 ## Layout
 
@@ -238,9 +323,13 @@ studio's top bar shows both (see [Battery](#battery)).
 | `proto.js` | Minimal protobuf wire codec (varint, length-delimited, zigzag) |
 | `framing.js` | SOF/ESC/EOF framing, mirroring `vendor/zmk/app/src/studio/msg_framing.c` |
 | `messages.js` | Encoders and decoders for the `zmk.core` / `zmk.behaviors` / `zmk.keymap` subsystems |
-| `client.js` | WebSerial transport, request queue, response correlation, notifications |
+| `client.js` | USB/Bluetooth Studio client, request queue, response correlation, notifications |
+| `bluetooth.js` | Browser-side Bluetooth editor session and ordered indication stream |
+| `bluetooth_bridge.py` | Single-owner native editor session, write acknowledgements, expiry |
+| `studio_linux.py` | Persistent Gio/BlueZ connection for Studio GATT writes and indications |
 | `keycodes.js` | HID usage tables and the `(mods << 24) \| (page << 16) \| id` keycode packing |
-| `battery.js` | Polls `/api/battery` for the top-bar battery gauges |
+| `battery.js` | Polls `/api/battery` for connection status and both battery gauges |
+| `battery_linux.py` | Linux BlueZ helper that detects the connected keyboard and reads both batteries |
 | `battery_mac.py` | macOS CoreBluetooth helper that reads both halves' Battery services |
 | `app.js` | UI: layer list, physical-layout key grid, binding inspector |
 | `combos.js` | Parses and rewrites the `combos` node of the .keymap devicetree |
@@ -263,7 +352,7 @@ and round-trips the combo parser against the keymap.
 - The `zmk.custom` subsystem (field 100) used by the vendored `settings-rpc`,
   `ble-management` and `battery-history` modules. `client.js` surfaces those
   responses as raw bytes.
-- BLE (GATT) transport — USB only.
+- Native Bluetooth keymap editing on macOS (Linux is supported).
 - Live combo editing. The protocol has no combo messages, so the Combos panel
   edits the source file and needs a rebuild; it cannot push a combo to a running
   keyboard.

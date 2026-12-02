@@ -34,12 +34,12 @@ def side_for(description):
     return "right" if match.group(1) == "0" else f"peripheral {match.group(1)}"
 
 
-def level_from(raw):
+def level_from(raw, peripheral=True):
     """The proxy reports 0 until it has heard from the peripheral: no reading yet."""
     if not raw:
         return None
     level = raw[0]
-    return level if 0 < level <= 100 else None
+    return level if 0 <= level <= 100 and (level != 0 or not peripheral) else None
 
 
 def build_monitor():
@@ -49,6 +49,8 @@ def build_monitor():
 
     bas = CB.CBUUID.UUIDWithString_("180F")
     level_uuid = CB.CBUUID.UUIDWithString_("2A19")
+    power_service = CB.CBUUID.UUIDWithString_("43524e00-c047-4f38-9a7e-a817fd523e10")
+    power_uuid = CB.CBUUID.UUIDWithString_("43524e01-c047-4f38-9a7e-a817fd523e10")
     cud = CB.CBUUID.UUIDWithString_("2901")
     powered_on, unauthorized, powered_off, connected = 5, 3, 4, 2
 
@@ -62,11 +64,15 @@ def build_monitor():
             self.levels = {}
             self.state = "searching"
             self.last = None
+            self.updated_at = None
+            self.power = {}
+            self.power_characteristic = None
             return self
 
         @objc.python_method
         def emit(self):
-            report = {"state": self.state, "name": self.name, "levels": self.levels}
+            report = {"state": self.state, "name": self.name, "levels": self.levels,
+                      "updatedAt": self.updated_at, "power": self.power}
             line = json.dumps(report)
             if line != self.last:
                 self.last = line
@@ -77,6 +83,8 @@ def build_monitor():
             if self.manager.state() != powered_on:
                 return
             if self.peripheral is not None and self.peripheral.state() == connected:
+                if self.power_characteristic is not None:
+                    self.peripheral.readValueForCharacteristic_(self.power_characteristic)
                 return
             found = [p for p in self.manager.retrieveConnectedPeripheralsWithServices_([bas])
                      if p.name() == self.name]
@@ -89,6 +97,7 @@ def build_monitor():
             self.peripheral = found[0]
             self.peripheral.setDelegate_(self)
             self.sides = {}
+            self.power_characteristic = None
             self.manager.connectPeripheral_options_(self.peripheral, None)
 
         @objc.python_method
@@ -110,7 +119,9 @@ def build_monitor():
             self.emit()
 
         def centralManager_didConnectPeripheral_(self, manager, peripheral):
-            peripheral.discoverServices_([bas])
+            self.state = "on"
+            self.emit()
+            peripheral.discoverServices_([bas, power_service])
 
         def centralManager_didFailToConnectPeripheral_error_(self, manager, peripheral, error):
             self.peripheral = None
@@ -122,11 +133,15 @@ def build_monitor():
 
         def peripheral_didDiscoverServices_(self, peripheral, error):
             for service in peripheral.services() or []:
-                peripheral.discoverCharacteristics_forService_([level_uuid], service)
+                peripheral.discoverCharacteristics_forService_([level_uuid, power_uuid], service)
 
         def peripheral_didDiscoverCharacteristicsForService_error_(self, peripheral, service, error):
             for characteristic in service.characteristics() or []:
-                peripheral.discoverDescriptorsForCharacteristic_(characteristic)
+                if characteristic.UUID() == power_uuid:
+                    self.power_characteristic = characteristic
+                    peripheral.readValueForCharacteristic_(characteristic)
+                else:
+                    peripheral.discoverDescriptorsForCharacteristic_(characteristic)
 
         def peripheral_didDiscoverDescriptorsForCharacteristic_error_(self, peripheral, characteristic, error):
             for descriptor in characteristic.descriptors() or []:
@@ -141,11 +156,19 @@ def build_monitor():
             self.assign(peripheral, descriptor.characteristic(), side_for(str(text)))
 
         def peripheral_didUpdateValueForCharacteristic_error_(self, peripheral, characteristic, error):
+            if characteristic.UUID() == power_uuid:
+                value = bytes(characteristic.value() or b"") if error is None else b""
+                self.power = ({side: {"usbPowered": bool(v) if v in (0, 1) else None, "charging": None}
+                               for side, v in zip(("left", "right"), value[1:])}
+                              if len(value) == 3 and value[0] == 1 else {})
+                self.emit()
+                return
             side = self.sides.get(characteristic)
             if side is None or error is not None:
                 return
             value = characteristic.value()
-            self.levels = {**self.levels, side: level_from(bytes(value) if value else b"")}
+            self.levels = {**self.levels, side: level_from(bytes(value) if value else b"", side != "left")}
+            self.updated_at = time.time()
             self.state = "on"
             self.emit()
 

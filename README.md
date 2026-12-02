@@ -23,34 +23,75 @@ See [VENDOR.md](VENDOR.md) for archived sources, pinned commits, and local build
 
 ## Run Keymap Studio
 
-`tools/keymap-studio/` is a local app for this keyboard: edit keys and layers live
-over USB, edit combos, and commit, build and flash firmware from one page.
+`tools/keymap-studio/` is a local app for this keyboard: see both batteries, edit
+keys and layers live over Bluetooth (Linux) or USB, edit combos, and build and
+flash firmware from one page.
 
 You need Python 3, a Chromium-based browser (Chrome or Edge, for WebSerial), and
 for the Firmware tab `git` plus a signed-in GitHub CLI (`gh auth login -h github.com`).
-Nothing to install.
+Bluetooth editing on Linux also needs Python GObject/Gio (`python-gobject` on
+Arch/Omarchy).
 
 From the repository root:
 
 ```bash
-tools/keymap-studio/serve.sh
+run
 ```
 
 That starts the server and opens `http://localhost:8181/`. Leave the terminal
 running; `Ctrl-C` stops it. To use another port:
 
 ```bash
-tools/keymap-studio/serve.sh 9000
+run 9000
 ```
 
-If the port is busy, an older copy is still running. Stop it with:
+The short command uses this project's `.mise.toml` and your shell's mise
+integration. On another machine, run `mise trust .mise.toml` once after reviewing
+the file. Without mise, use `./bin/run` instead.
 
-```bash
-lsof -ti tcp:8181 | xargs kill
-```
+If the port is busy, use another port or stop the previous server with `Ctrl-C`
+in its terminal.
 
-Then plug the **left** half in over USB and press **Connect**. Combos and the
-Firmware tab work without a keyboard attached.
+Once the keyboard is paired to the laptop, the app detects it over Bluetooth.
+Choose **Edit over Bluetooth** to load the live keymap on Linux, or plug in the
+**left** half and choose **Use USB instead**. Combos and the Firmware tab work
+without the editor connected.
+
+### Install the battery power update
+
+Both halves need the new firmware to report **USB powered** / **On battery**.
+Ordinary firmware flashing preserves saved keybindings and Bluetooth pairings.
+Do not flash `settings_reset`. If the page offers **Keep settings & continue**,
+choose it.
+
+The website's **Firmware** tab installs successful **GitHub Actions** builds.
+Local firmware source changes must first be committed and pushed to the current
+branch; the website's **Commit & push** button only includes the keymap file,
+so it does not publish changes to battery firmware code.
+
+The [detailed flashing guide](tools/keymap-studio/README.md#flashing-a-firmware-change-already-pushed-to-github)
+lists the files to publish for this power update.
+
+After the firmware changes are pushed:
+
+1. Open **Firmware** and choose **Use existing build**. Wait for the build of
+   that commit to finish.
+2. Connect only the **left** half by USB, double-tap its reset button, and make
+   sure its **NICENANO** drive is mounted. Choose **Flash left** and confirm.
+3. Connect only the **right** half by USB, double-tap reset, mount its
+   **NICENANO** drive, and choose **Flash right**. Update this half too, even if
+   the page calls the right-half update optional.
+4. Reconnect the keyboard over Bluetooth and refresh the page.
+
+The locally built update is also available in `build/power-telemetry/` when
+present: copy `eyelash_corne_studio_left.uf2` to the left half's **NICENANO** drive
+and `eyelash_corne_right.uf2` to the right half's drive. The website does not yet
+install these local files. Do not choose an older GitHub build expecting it to
+contain uncommitted local changes.
+
+The nice!nano v2 hardware reports USB power, but cannot tell software whether a
+battery is actively charging or already full. The orange charge LED remains the
+indicator for active charging.
 
 Run the tests (no hardware needed):
 

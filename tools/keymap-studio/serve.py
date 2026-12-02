@@ -27,6 +27,9 @@ import webbrowser
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from bluetooth_bridge import BluetoothBridge
 
 HERE = Path(__file__).resolve().parent
 REPO = (HERE / ".." / "..").resolve()
@@ -116,15 +119,16 @@ def unpushed_count(branch):
 
 
 BATTERY_HELPER = HERE / "battery_mac.py"
+BATTERY_LINUX_HELPER = HERE / "battery_linux.py"
 BATTERY_PYTHON = HERE / ".venv" / "bin" / "python"
 KEYBOARD_NAME = "Eyelash Corne"
 
 
 class BatteryBridge:
-    """Runs battery_mac.py on first request and keeps its latest report.
+    """Runs the platform's Bluetooth helper and keeps its latest report.
 
-    The helper needs CoreBluetooth through pyobjc, which lives in .venv so the
-    server itself keeps running on a bare python3. serve.sh creates the venv.
+    Linux uses busctl with bare Python; macOS uses CoreBluetooth through pyobjc
+    in the private .venv created by serve.sh.
     """
 
     RESTART_AFTER_S = 10
@@ -137,8 +141,10 @@ class BatteryBridge:
 
     @staticmethod
     def unavailable_reason():
+        if sys.platform.startswith("linux"):
+            return None if shutil.which("busctl") else "Install systemd's busctl to read Bluetooth status on Linux."
         if sys.platform != "darwin":
-            return "battery levels are read through macOS CoreBluetooth"
+            return "Bluetooth status is supported on Linux and macOS. USB editing is still available."
         if not BATTERY_PYTHON.exists():
             return "run serve.sh once to install the Bluetooth helper"
         return None
@@ -155,8 +161,10 @@ class BatteryBridge:
 
     def _start(self):
         self.started = time.monotonic()
+        linux = sys.platform.startswith("linux")
         self.proc = subprocess.Popen(
-            [str(BATTERY_PYTHON), "-I", str(BATTERY_HELPER), KEYBOARD_NAME],
+            [sys.executable if linux else str(BATTERY_PYTHON), "-I",
+             str(BATTERY_LINUX_HELPER if linux else BATTERY_HELPER), KEYBOARD_NAME],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -191,6 +199,7 @@ class BatteryBridge:
 
 
 BATTERY = BatteryBridge()
+BLUETOOTH = BluetoothBridge()
 
 
 class StudioHandler(SimpleHTTPRequestHandler):
@@ -209,10 +218,20 @@ class StudioHandler(SimpleHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # A tab may cancel its long poll while closing the editor.
 
     def do_GET(self):
         route = self.path.split("?")[0]
+        if route == "/api/bluetooth/events":
+            try:
+                query = parse_qs(urlsplit(self.path).query)
+                self._json(200, BLUETOOTH.poll(query.get("session", [""])[0], int(query.get("after", ["0"])[0])))
+            except (ValueError, RuntimeError) as exc:
+                self._json(409, {"error": str(exc)})
+            return
         if route == "/api/repo":
             self.api_repo_status()
             return
@@ -220,7 +239,7 @@ class StudioHandler(SimpleHTTPRequestHandler):
             self.api_run_status()
             return
         if route == "/api/battery":
-            self._json(200, BATTERY.status())
+            self._json(200, {**BATTERY.status(), "bluetoothEditor": sys.platform.startswith("linux")})
             return
         if route == "/api/keymap":
             if not KEYMAP.is_file():
@@ -232,6 +251,32 @@ class StudioHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         route = self.path.split("?")[0]
+        if route.startswith("/api/bluetooth/"):
+            # These writes can edit the live keymap. Require JSON and reject
+            # requests from other websites, even though the server is loopback.
+            port = self.server.server_port
+            origin = self.headers.get("Origin")
+            if (origin and origin not in {f"http://localhost:{port}", f"http://127.0.0.1:{port}"}) or self.headers.get_content_type() != "application/json":
+                self._json(403, {"error": "Open the local Studio page to connect the editor."})
+                return
+            body = self._body()
+            if not isinstance(body, dict):
+                self._json(400, {"error": "Expected a JSON object."})
+                return
+            try:
+                if route == "/api/bluetooth/connect":
+                    result = BLUETOOTH.connect()
+                elif route == "/api/bluetooth/write":
+                    result = BLUETOOTH.write(body.get("session"), body.get("data"))
+                elif route == "/api/bluetooth/disconnect":
+                    result = BLUETOOTH.disconnect(body.get("session"))
+                else:
+                    self._json(404, {"error": "No such Bluetooth action."})
+                    return
+                self._json(200, result)
+            except (OSError, ValueError, RuntimeError) as exc:
+                self._json(409, {"error": str(exc)})
+            return
         if route == "/api/commit-push":
             self.api_commit_push()
             return
@@ -477,6 +522,7 @@ def main():
         pass
     finally:
         BATTERY.stop()
+        BLUETOOTH.stop()
         server.server_close()
 
 
