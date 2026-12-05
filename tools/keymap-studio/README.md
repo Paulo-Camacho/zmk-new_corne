@@ -111,7 +111,7 @@ Then:
   its parameters in the panel on the right, then **Apply to keyboard**.
 - The top bar shows **Unsaved changes** while the device holds edits in RAM.
 - **Save to keyboard** persists them to flash; **Undo unsaved** restores the last saved keymap.
-- Layers can be added, renamed, reordered and removed from **Manage layers**.
+- Layers can be added, renamed, reordered and removed from the **Layers** menu.
 - Without a keyboard the board shows the static base layout from the repo, which
   is all the Combos and Firmware tabs need.
 - Results appear as a short toast; the full activity log opens from the status

@@ -3,21 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0e1118">
 <title>Corne Keymap Studio</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-workspace="keymap">
+<a class="skip-link" href="#main-content">Skip to workspace</a>
 <header class="topbar">
-  <div class="brand"><span class="mark" aria-hidden="true"></span><div><h1>Corne Studio</h1><span class="brand-sub">A keyboard that works your way.</span></div></div>
+  <div class="brand"><h1>Corne Studio</h1></div>
   <nav class="workspace-nav" role="tablist" aria-label="Workspace">
     <button id="nav-keymap" data-panel="keymap" class="active" role="tab" aria-selected="true" aria-controls="keymap-workspace">Keymap</button>
     <button id="nav-combos" data-panel="combos" role="tab" aria-selected="false" aria-controls="panel-combos">Combos <span id="combo-count" class="count"></span></button>
     <button id="nav-firmware" data-panel="firmware" role="tab" aria-selected="false" aria-controls="panel-firmware">Firmware <span id="firmware-badge" class="badge" hidden></span></button>
-    <button id="nav-reference" data-panel="reference" role="tab" aria-selected="false" aria-controls="panel-reference">Guide &amp; reference</button>
+    <button id="nav-reference" data-panel="reference" role="tab" aria-selected="false" aria-controls="panel-reference" aria-label="Guide &amp; reference"><span class="nav-label-full">Guide &amp; reference</span><span class="nav-label-short" aria-hidden="true">Guide</span></button>
   </nav>
   <span class="spacer"></span>
-  <span id="save-status" class="save-status">Connect to edit</span>
+  <span id="save-status" class="save-status" role="status">Preview only</span>
   <div id="dirty-group" class="group" hidden>
     <span id="dirty" class="pill warn" title="Changes are live, but will be lost on restart until you save.">Unsaved changes</span>
     <button id="discard" class="ghost" disabled>Undo unsaved</button>
@@ -25,39 +27,45 @@
   </div>
 </header>
 
-<main>
+<main id="main-content" tabindex="-1">
   <section class="connection-card" aria-label="Keyboard connection and batteries">
     <div class="connection-summary">
-      <span class="eyebrow">YOUR KEYBOARD</span>
-      <div class="connection-title"><h2 id="keyboard-name">Eyelash Corne</h2><span id="keyboard-connection" class="connection-badge" data-state="busy">Checking Bluetooth…</span></div>
+      <div class="rail-head"><span class="eyebrow">Keyboard</span><span id="keyboard-connection" class="connection-badge" data-state="busy">Checking Bluetooth…</span></div>
+      <h2 id="keyboard-name">Eyelash Corne</h2>
       <span id="device" class="sr-only" data-state="busy" role="status">Checking keyboard…</span>
       <p id="connection-help">Looking for your keyboard on this laptop.</p>
+    </div>
+    <div class="battery-group">
+      <div class="rail-head"><span class="eyebrow">Battery</span><span id="battery-note" class="battery-note">Battery levels update automatically.</span><button id="power-help" class="text-link">Power info</button></div>
+      <button id="battery" class="battery ghost" type="button" data-state="starting" aria-label="Refresh battery levels" aria-describedby="battery-note"></button>
+    </div>
+    <div class="editor-summary">
+      <div class="editor-text">
+        <span class="eyebrow">Keymap editor</span>
+        <strong id="editor-status" class="editor-status">Not connected</strong>
+        <p id="editor-help">Open the editor to load your saved keys.</p>
+      </div>
       <div class="connection-actions">
         <button id="connect-bluetooth" class="primary" disabled>Edit over Bluetooth <span aria-hidden="true">&#8594;</span></button>
         <button id="connect" title="Plug the left half into this laptop, then choose its serial port">Use USB instead</button>
         <button id="reload" title="Read the latest layers and keys from the keyboard" hidden disabled>Refresh keymap</button>
-        <button id="disconnect" class="ghost" title="Close the editor connection. The keyboard stays connected for typing." hidden disabled>Disconnect editor</button>
+        <button id="disconnect" class="ghost" title="Close the editor connection. The keyboard stays connected for typing." hidden disabled>Disconnect</button>
       </div>
-    </div>
-    <div class="battery-group">
-      <button id="battery" class="battery ghost" type="button" data-state="starting" aria-label="Refresh battery levels" aria-describedby="battery-note"></button>
-      <div class="battery-caption"><span id="battery-note" class="battery-note">Battery levels update automatically.</span><button id="power-help" class="text-link">About charging</button></div>
     </div>
   </section>
 
-  <div class="workspace-heading">
-    <div><span id="workspace-eyebrow" class="eyebrow">MAKE IT YOURS</span><h2 id="workspace-title">Edit your keymap</h2><p id="workspace-description">Choose a layer, select a key, and decide what it does.</p></div>
-    <span id="workspace-mode" class="mode-label">Layout preview</span>
+  <div class="workspace-heading sr-only">
+    <span id="workspace-eyebrow">CUSTOMIZE</span><h2 id="workspace-title">Your keymap</h2><p id="workspace-description">Choose a layer, select a key, and change its action.</p>
   </div>
 
-  <section id="keymap-workspace" class="stage" aria-label="Keyboard layout">
-    <div class="board-toolbar"><div><span class="section-label">LAYERS</span><p class="small-help">A layer gives the same keys a different set of actions.</p></div><span class="spacer"></span><button id="typing-toggle" title="Press keys to see where they register. Keystrokes are captured while the test is active." hidden>Test your keys</button></div>
+  <section id="keymap-workspace" class="stage" role="tabpanel" aria-labelledby="nav-keymap" tabindex="0">
     <div class="stage-bar">
       <div id="layers" class="tabs" role="tablist" aria-label="Layers"></div>
       <span class="spacer"></span>
+      <span id="workspace-mode" class="mode-label">Layout preview</span>
       <select id="layout" title="Physical layout" aria-label="Physical layout" hidden disabled></select>
       <details id="layer-menu" class="menu" hidden>
-        <summary title="Add, rename, reorder, or remove a layer">Manage layers</summary>
+        <summary title="Add, rename, reorder, or remove a layer">Layers</summary>
         <div class="menu-items">
           <button id="add-layer" disabled>Add layer</button>
           <button id="rename-layer" disabled>Rename&hellip;</button>
@@ -66,25 +74,32 @@
           <button id="remove-layer" class="danger" disabled>Remove&hellip;</button>
         </div>
       </details>
+      <button id="typing-toggle" title="Press keys to see where they register. Keystrokes are captured while the test is active." hidden>Test keys</button>
     </div>
 
     <div id="board-note" class="notice" hidden><strong></strong><span></span></div>
 
-    <div id="board-fit" class="board-fit">
-      <div class="case">
-        <div id="keyboard" class="keyboard"></div>
+    <div id="board-fit" class="board-fit" role="region" aria-label="Keyboard layout; scroll horizontally on small screens" tabindex="0">
+      <div class="board-canvas">
+        <div class="case">
+          <div id="keyboard" class="keyboard"></div>
+        </div>
       </div>
     </div>
 
     <div id="typing" class="typing" hidden>
       <div id="typing-readout" class="typing-readout"></div>
     </div>
-    <div class="board-caption"><span id="board-instruction">Connect the editor to load the keymap saved on your keyboard.</span><span class="board-legend"><i aria-hidden="true"></i>Part of a combo</span></div>
-    <div id="live-workflow" class="workflow-strip"><span><b>1</b> Select a key</span><span><b>2</b> Apply its new action</span><span><b>3</b> Save to keyboard</span></div>
+    <div class="stage-foot">
+      <span id="board-instruction">Connect the editor to load the keymap saved on your keyboard.</span>
+      <span class="board-legend"><i aria-hidden="true"></i>Part of a combo</span>
+      <span class="spacer"></span>
+      <div id="live-workflow" class="workflow-strip"><span><b>1</b>Select a key</span><span><b>2</b>Apply its action</span><span><b>3</b>Save to keyboard</span></div>
+    </div>
   </section>
 
   <aside class="inspector" aria-label="Key editor">
-    <div class="inspector-label"><span class="section-label">KEY EDITOR</span><span class="small-help">Changes happen here</span></div>
+    <div class="inspector-label"><span class="section-label">Key editor</span><span class="small-help"><kbd>Esc</kbd> to deselect</span></div>
     <div id="inspector"></div>
   </aside>
 
@@ -183,6 +198,7 @@
     </div>
 
     <div id="panel-reference" class="panel guide-panel" role="tabpanel" aria-labelledby="nav-reference" hidden>
+      <div class="guide-col">
       <div class="guide-grid">
         <article><span class="guide-number">01</span><h3>Edit a single key</h3><p>Connect the editor using Bluetooth or USB. Choose a layer and a key, select an action, then Apply to keyboard. Save to keyboard keeps your edits after a restart.</p><button class="text-link" data-go="keymap">Open keymap &#8594;</button></article>
         <article><span class="guide-number">02</span><h3>Make a combo</h3><p>A combo triggers an action when you press several keys together. Pick its keys, action, and active layers. Then build and install the firmware on both halves.</p><button class="text-link" data-go="combos">Open combos &#8594;</button></article>
@@ -190,6 +206,8 @@
       </div>
       <details class="guide-faq"><summary>What do Apply, Save, Undo, and Refresh do?</summary><p><strong>Apply to keyboard</strong> changes the selected key immediately. <strong>Save to keyboard</strong> keeps all applied edits after restart. <strong>Undo unsaved</strong> restores the last saved keymap. <strong>Refresh keymap</strong> reads the current keymap again without saving or discarding it.</p></details>
       <details class="guide-faq"><summary>Bluetooth is connected, but the editor is not responding</summary><p>Typing and editing use separate connections. Click Edit over Bluetooth to open the editor. If the left half is also plugged into USB, select Bluetooth output on the keyboard. Close the editor in any other Studio tab, then reconnect.</p></details>
+      </div>
+      <div class="reference-col">
       <div class="reference-heading"><div><span class="eyebrow">FOR CUSTOM ACTIONS</span><h3>Binding reference</h3><p class="small-help">A binding describes an action in the keymap file. Use this library when editing a combo or writing custom bindings.</p></div></div>
       <div class="panel-head">
         <span class="note">
@@ -200,6 +218,7 @@
         <input id="sheet-filter" type="search" placeholder="Search actions or bindings…" aria-label="Search binding reference">
       </div>
       <div id="binding-sheet"></div>
+      </div>
     </div>
 
     <datalist id="binding-options"></datalist>
@@ -215,11 +234,11 @@
 
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
-<dialog id="dialog" class="dialog">
+<dialog id="dialog" class="dialog" aria-labelledby="dialog-title" aria-describedby="dialog-body">
   <form method="dialog">
     <h2 id="dialog-title"></h2>
     <p id="dialog-body"></p>
-    <input id="dialog-input" hidden autocomplete="off">
+    <input id="dialog-input" hidden autocomplete="off" aria-labelledby="dialog-title">
     <div class="dialog-actions">
       <button value="cancel" id="dialog-cancel" type="button">Cancel</button>
       <button value="ok" id="dialog-ok" class="primary">OK</button>

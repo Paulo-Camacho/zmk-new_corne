@@ -14,6 +14,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const client = new StudioClient();
+const scrollBehavior = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 const state = {
   keymap: null,
@@ -66,13 +67,21 @@ function toast(text, kind) {
   const host = $("toasts");
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
-  el.textContent = text.charAt(0).toUpperCase() + text.slice(1);
+  const message = document.createElement("span");
+  message.textContent = text.charAt(0).toUpperCase() + text.slice(1);
+  el.append(message);
   if (kind === "error") el.setAttribute("role", "alert");
   const dismiss = () => {
     el.classList.add("leaving");
     setTimeout(() => el.remove(), 220);
   };
   el.addEventListener("click", dismiss);
+  const close = document.createElement("button");
+  close.className = "ghost toast-close";
+  close.type = "button";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "Dismiss notification");
+  el.append(close);
   setTimeout(dismiss, kind === "error" ? 9000 : 4000);
   host.append(el);
   while (host.childElementCount > 3) host.firstElementChild.remove();
@@ -182,7 +191,7 @@ function setDirty(dirty) {
   $("save").disabled = !show;
   $("discard").disabled = !show;
   $("save-status").hidden = show;
-  $("save-status").textContent = client.connected ? "All changes saved" : "Connect to edit";
+  $("save-status").textContent = client.connected ? "All changes saved" : "Preview only";
   $("save-status").dataset.saved = String(client.connected);
 }
 
@@ -311,6 +320,15 @@ function renderLayers() {
   const layers = state.keymap?.layers ?? [];
   const connected = client.connected;
   const editable = connected && layers.length > 0;
+  host.setAttribute("role", layers.length ? "tablist" : "group");
+  $("keyboard").setAttribute("role", layers.length ? "tabpanel" : "group");
+  if (layers.length) {
+    $("keyboard").setAttribute("aria-labelledby", `layer-tab-${state.layerIndex}`);
+    $("keyboard").removeAttribute("aria-label");
+  } else {
+    $("keyboard").removeAttribute("aria-labelledby");
+    $("keyboard").setAttribute("aria-label", "Base layer preview");
+  }
 
   $("layer-menu").hidden = !editable;
   if (!editable) $("layer-menu").open = false;
@@ -333,9 +351,12 @@ function renderLayers() {
   layers.forEach((layer, index) => {
     const tab = document.createElement("button");
     tab.type = "button";
+    tab.id = `layer-tab-${index}`;
     tab.className = `layer-tab${index === state.layerIndex ? " active" : ""}`;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(index === state.layerIndex));
+    tab.setAttribute("aria-controls", "keyboard");
+    tab.tabIndex = index === state.layerIndex ? 0 : -1;
     tab.append(
       Object.assign(document.createElement("span"), { className: "idx", textContent: String(index) }),
       Object.assign(document.createElement("span"), { textContent: layer.name || `Layer ${index}` }),
@@ -347,6 +368,14 @@ function renderLayers() {
       // Held keys were matched against the old layer's bindings.
       state.pressed.clear();
       renderAll();
+      $(`layer-tab-${index}`)?.focus();
+    });
+    tab.addEventListener("keydown", event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? layers.length - 1
+        : (index + (event.key === "ArrowRight" ? 1 : -1) + layers.length) % layers.length;
+      $(`layer-tab-${next}`)?.click();
     });
     host.append(tab);
   });
@@ -409,26 +438,40 @@ function boardBounds(keys) {
   return { minX, minY, width: maxX - minX, height: maxY - minY };
 }
 
-// Scales the case so the whole board is visible in the column it sits in.
+// Wide windows are an app shell (see style.css): the board fills whatever
+// height the stage leaves it. Narrow windows scroll as one column instead.
+const SHELL_QUERY = "(min-width: 900px)";
+
+// Fit the board when possible. Keep keys large enough to use on small screens;
+// the board scrolls rather than shrinking its targets below a usable size.
 function fitBoard() {
   const fit = document.querySelector(".board-fit");
   const box = document.querySelector(".case");
+  const canvas = document.querySelector(".board-canvas");
   const column = document.querySelector(".stage");
   if (!fit || !box || !box.offsetWidth || !column.clientWidth) return;
 
   box.style.transform = "none";
+  const shell = matchMedia(SHELL_QUERY).matches;
   const style = getComputedStyle(column);
   const available = column.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  // Width decides; the height cap only stops a very wide window from giving
-  // the whole screen to the board.
-  const scale = Math.min(
+  // In the shell the board gets exactly the stage's free height; in the
+  // scrolling layout a height cap keeps it from taking the whole screen.
+  const height = shell ? fit.clientHeight - 16 : Math.max(220, window.innerHeight * 0.48);
+  const shortestKey = Math.min(...[...$("keyboard").querySelectorAll(".key")].map(key => Math.min(key.offsetWidth, key.offsetHeight)));
+  // Touch needs a fingertip; a mouse can hit a smaller cap, which lets a
+  // half-screen window keep the whole board visible.
+  const minKey = matchMedia("(pointer: coarse)").matches ? 36 : 28;
+  const minScale = Number.isFinite(shortestKey) && shortestKey > 0 ? minKey / shortestKey : 0;
+  const scale = Math.max(minScale, Math.min(
     MAX_SCALE,
-    available / box.offsetWidth,
-    Math.max(220, window.innerHeight * 0.48) / box.offsetHeight,
-  );
+    (available - 10) / box.offsetWidth,
+    height / box.offsetHeight,
+  ));
   box.style.transform = `scale(${scale})`;
-  fit.style.width = `${box.offsetWidth * scale}px`;
-  fit.style.height = `${box.offsetHeight * scale}px`;
+  canvas.style.width = `${box.offsetWidth * scale + 10}px`;
+  canvas.style.height = `${box.offsetHeight * scale + 10}px`;
+  fit.style.width = shell ? "" : `${Math.min(available, box.offsetWidth * scale + 10)}px`;
 }
 
 // The layout the board draws. Falls back to the first one so an out-of-range
@@ -584,7 +627,7 @@ function renderKeyboard() {
       for (const button of host.querySelectorAll(".key")) button.tabIndex = -1;
       const next = host.querySelector(`[data-position="${target}"]`);
       next.tabIndex = 0;
-      next.focus({preventScroll: true});
+      next.focus();
     });
 
     el.addEventListener("click", () => {
@@ -601,7 +644,7 @@ function renderKeyboard() {
       renderInspector();
       host.querySelector(`[data-position="${position}"]`)?.focus({preventScroll:true});
       if (state.keyPosition !== null) document.querySelector(".inspector").scrollIntoView({
-        block: matchMedia("(max-width: 980px)").matches ? "start" : "nearest", behavior: "smooth",
+        block: matchMedia(SHELL_QUERY).matches ? "nearest" : "start", behavior: scrollBehavior(),
       });
     });
 
@@ -611,7 +654,7 @@ function renderKeyboard() {
   host.style.width = `${bounds.width * UNIT}px`;
   host.style.height = `${bounds.height * UNIT}px`;
   $("board-instruction").textContent = pickingCombo ? "Pick two or more keys for this combo. Click a selected key again to remove it."
-    : state.panel === "combos" ? "Select a combo below to highlight its keys, or create a new one."
+    : state.panel === "combos" ? "Select a combo to highlight its keys, or create a new one."
     : staticLabels ? "This is a preview. Connect the editor to see your saved layers and edit keys."
     : "Click any key to edit its action. Your changes stay on this layer.";
   fitBoard();
@@ -786,6 +829,7 @@ function paramControl(descs, current, labelText) {
 
   if (slotHas(descs, "layerId")) {
     const select = document.createElement("select");
+    select.setAttribute("aria-label", labelText);
     (state.keymap?.layers ?? []).forEach((layer, index) => {
       const option = document.createElement("option");
       option.value = String(index);
@@ -801,6 +845,7 @@ function paramControl(descs, current, labelText) {
   if (range) {
     const input = document.createElement("input");
     input.type = "number";
+    input.setAttribute("aria-label", labelText);
     input.min = String(range.value.min);
     input.max = String(range.value.max);
     input.value = String(current);
@@ -811,6 +856,7 @@ function paramControl(descs, current, labelText) {
   const constants = descs.filter((d) => d.type === "constant");
   if (constants.length) {
     const select = document.createElement("select");
+    select.setAttribute("aria-label", labelText);
     for (const desc of constants) {
       const option = document.createElement("option");
       option.value = String(desc.value);
@@ -848,13 +894,13 @@ function renderInspector() {
       say("Editing a combo", "Click keys on the board to add or remove them from the combo.");
     } else if (!client.connected) {
       const wireless = state.bluetooth.state === "on" && state.bluetooth.editorAvailable;
-      say("Your next great keymap", wireless
-        ? "Your keyboard is connected for typing. Open the editor above to load your layers and start customizing."
-        : "Connect the editor using the keyboard card above. Then select any key to change what it does.");
+      say("Connect to edit a key", wireless
+        ? "Choose Edit over Bluetooth above to load the layers saved on your keyboard."
+        : "Connect your keyboard, then open the Bluetooth or USB editor above.");
     } else if (!layer) {
       say("Nothing to edit yet", "The keymap has not loaded from the keyboard.");
     } else {
-      say("Start with any key", "Select a key on the keyboard to see its action and choose a new one.");
+      say("Select a key", "Choose a key on the layout to see its current action and change it.");
       const hint = document.createElement("p");
       hint.className = "editor-tip";
       hint.textContent = "Try a letter, a media control, a shortcut, or a layer switch. Your other layers stay as they are.";
@@ -909,6 +955,7 @@ function renderInspector() {
   host.append(behaviorField);
 
   const paramsHost = document.createElement("div");
+  paramsHost.className = "insp-params";
   host.append(paramsHost);
 
   let controls = [];
@@ -917,6 +964,7 @@ function renderInspector() {
     paramsHost.textContent = "";
     const behavior = state.behaviors.get(Number(behaviorSelect.value));
     behaviorHelp.textContent = BINDING_GROUPS.flatMap(group => group.entries).find(entry => entry.studioName?.toLowerCase() === behavior?.displayName?.toLowerCase())?.what || "Choose the values below for this action. Custom actions come from your keyboard’s firmware.";
+    behaviorHelp.title = behaviorHelp.textContent; // full text when short screens clamp it
     const [p1, p2] = paramSlots(behavior);
     const sameBehavior = behavior?.id === binding.behaviorId;
     controls = [
@@ -952,7 +1000,7 @@ function renderInspector() {
   });
   footer.append(apply, Object.assign(document.createElement("div"), {
     className: "insp-hint",
-    textContent: "Applies immediately. Then Save to keyboard to keep it after restart.",
+    textContent: "Takes effect now. Save to keyboard to keep it.",
   }));
   host.append(footer);
 }
@@ -1444,10 +1492,10 @@ function deviceHasBehavior(studioName) {
 // --- panels ---------------------------------------------------------------
 
 const WORKSPACES = {
-  keymap: ["MAKE IT YOURS", "Edit your keymap", "Choose a layer, select a key, and decide what it does."],
-  combos: ["FEWER KEYS. MORE POSSIBILITIES.", "Make keys work together", "Turn a chord of two or more keys into a single action."],
-  firmware: ["FROM FILE TO KEYBOARD", "Update your firmware", "Build and install combo changes or a new version of your keyboard’s firmware."],
-  reference: ["A LITTLE GUIDANCE", "Everything, explained", "Understand the workflow, find an action, and make your keyboard feel like yours."],
+  keymap: ["CUSTOMIZE", "Your keymap", "Choose a layer, select a key, and change its action."],
+  combos: ["COMBOS", "Key combinations", "Press two or more keys together to trigger a shortcut."],
+  firmware: ["BUILD & INSTALL", "Firmware updates", "Update both halves over USB. Your saved keys and pairings can stay."],
+  reference: ["HELP & ACTIONS", "Guide & reference", "Find an action, understand your batteries, or follow the editing workflow."],
 };
 
 function renderWorkspace() {
@@ -1476,6 +1524,8 @@ function showPanel(name) {
     if (panel) panel.hidden = !on;
   }
   $("keymap-workspace").hidden = !["keymap", "combos"].includes(name);
+  $("keymap-workspace").setAttribute("role", name === "keymap" ? "tabpanel" : "region");
+  $("keymap-workspace").setAttribute("aria-labelledby", name === "combos" ? "nav-combos" : "nav-keymap");
   document.querySelector(".inspector").hidden = name !== "keymap";
   document.querySelector(".panels").hidden = name === "keymap";
   $("live-workflow").hidden = name !== "keymap";
@@ -1500,12 +1550,13 @@ for (const tab of document.querySelectorAll(".workspace-nav button")) {
 for (const button of document.querySelectorAll("[data-go]")) button.addEventListener("click", () => showPanel(button.dataset.go));
 $("power-help").addEventListener("click", () => {
   showPanel("reference");
-  $("charging-guide").scrollIntoView({ block: "center", behavior: "smooth" });
+  $("charging-guide").scrollIntoView({ block: "center", behavior: scrollBehavior() });
+  $("nav-reference").focus({preventScroll: true});
 });
 
 function showBindingSheet() {
   showPanel("reference");
-  document.querySelector(".reference-heading").scrollIntoView({block: "start", behavior: "smooth"});
+  document.querySelector(".reference-heading").scrollIntoView({block: "start", behavior: scrollBehavior()});
   $("sheet-filter").focus();
 }
 
@@ -1679,7 +1730,7 @@ function releaseKey(usage) {
 
 function setTyping(on) {
   state.typing = on;
-  $("typing-toggle").textContent = on ? "Stop key test" : "Test your keys";
+  $("typing-toggle").textContent = on ? "Stop key test" : "Test keys";
   $("typing-toggle").classList.toggle("on", on);
   $("typing").hidden = !on;
   // Focus left on a button would let Space or Enter re-press it mid-test.
@@ -1753,10 +1804,13 @@ function updateFirmwareBadge() {
   if (apply.buildFailed) [kind, title] = ["failed", "Build failed"];
   else if (apply.buildTimer) [kind, title] = ["busy", "Build in progress"];
   else if (apply.runId && !flashed) [kind, title] = ["ready", "Firmware ready to flash"];
-  else if (apply.pendingWork) [kind, title] = ["", "Keymap changes not built yet"];
+  else if (apply.pendingWork) [kind, title] = ["", "Local updates not built yet"];
   badge.hidden = kind === null;
   badge.className = `badge${kind ? ` ${kind}` : ""}`;
   badge.title = title;
+  badge.textContent = kind === null ? "" : kind === "busy" ? "…" : kind === "ready" ? "↓" : "!";
+  badge.setAttribute("aria-hidden", "true");
+  $("nav-firmware").setAttribute("aria-label", title ? `Firmware: ${title}` : "Firmware");
 }
 
 // GitHub's own status strings are not written for people to read.
@@ -2181,6 +2235,7 @@ function renderDevice() {
   const el = $("device");
   const bluetooth = state.bluetooth;
   const wireless = bluetooth.state === "on";
+  const serverOffline = bluetooth.serverUnavailable === true;
   const editing = client.connected;
   const transport = client.transport === "bluetooth" ? "Bluetooth" : "USB";
   const connecting = state.connectingTransport === "bluetooth" ? "Bluetooth" : "USB";
@@ -2191,7 +2246,7 @@ function renderDevice() {
     ? "Connect the left half over USB to edit its live keymap"
     : "USB editing needs Chrome, Edge, or another browser with Web Serial support";
   $("connect-bluetooth").disabled = state.connecting || editing || !wireless || !bluetooth.editorAvailable;
-  $("connect-bluetooth").textContent = state.connecting && connecting === "Bluetooth" ? "Connecting Bluetooth…" : "Edit over Bluetooth →";
+  $("connect-bluetooth").textContent = state.connecting && connecting === "Bluetooth" ? "Connecting Bluetooth…" : "Edit over Bluetooth";
   $("connect-bluetooth").title = !bluetooth.editorAvailable ? "Native Bluetooth editing is available on Linux"
     : !wireless ? "Connect Eyelash Corne in this laptop’s Bluetooth settings first" : "Edit the live keymap over the existing Bluetooth connection";
   if (state.connecting) {
@@ -2211,20 +2266,30 @@ function renderDevice() {
   $("keyboard-name").textContent = state.deviceName || bluetooth.name || "Eyelash Corne";
   const badge = $("keyboard-connection");
   badge.dataset.state = editing || wireless ? "on" : ["error", "denied", "unavailable"].includes(bluetooth.state) ? "error" : "off";
-  badge.textContent = state.connecting ? "Opening editor…" : editing ? `Editing over ${transport}` : wireless ? "Bluetooth connected"
+  badge.textContent = wireless ? "Bluetooth connected" : editing ? "USB connected" : serverOffline ? "Studio server offline"
     : bluetooth.state === "bluetooth-off" ? "Bluetooth is off"
     : bluetooth.state === "unavailable" ? "Bluetooth status unavailable"
     : ["error", "denied"].includes(bluetooth.state) ? "Check Bluetooth access"
     : bluetooth.state === "away" ? "Keyboard disconnected" : "Looking for keyboard…";
-  $("connection-help").textContent = state.connecting ? `Reading the keyboard’s live keymap over ${connecting}…` : editing
-    ? state.locked ? "Unlock Studio on the keyboard to load its keymap." : "You’re editing the keymap on your keyboard. Apply changes, then save to keep them."
-    : wireless ? bluetooth.editorAvailable ? "Ready for typing. Open the editor to see your layers and customize your keys." : "Ready for typing. Connect USB to open the editor on this platform."
-    : bluetooth.state === "bluetooth-off" ? "Turn on this laptop’s Bluetooth to see your keyboard and both batteries."
+  $("connection-help").textContent = wireless ? "Connected to this laptop. Ready for typing."
+    : editing ? "Connected to this laptop by USB."
+    : serverOffline ? "Start Studio with run, then refresh this page."
+    : bluetooth.state === "bluetooth-off" ? "Turn on Bluetooth to see your keyboard and batteries."
     : ["error", "denied", "unavailable"].includes(bluetooth.state) ? bluetooth.reason || BATTERY_STATES[bluetooth.state]
-    : "Connect Eyelash Corne in this laptop’s Bluetooth settings. Its battery levels will appear automatically.";
-  if (!serialSupported && !bluetooth.editorAvailable) $("connection-help").textContent += " USB editing needs Chrome or Edge.";
-  if (!editing && state.connectionError && !state.connecting) $("connection-help").textContent = state.connectionError;
-  $("connection-help").dataset.error = String(!editing && Boolean(state.connectionError) && !state.connecting);
+    : "Pair Eyelash Corne in this laptop’s Bluetooth settings.";
+  const editor = $("editor-status");
+  const editorError = !editing && (Boolean(state.connectionError) || serverOffline) && !state.connecting;
+  editor.textContent = state.connecting ? `Opening ${connecting}…` : state.locked ? "Editor locked"
+    : editing ? `${transport} editor connected` : serverOffline ? "Studio server offline" : editorError ? "Connection needs attention" : "Not connected";
+  editor.dataset.state = editorError || state.locked ? "error" : editing ? "on" : "off";
+  $("editor-help").textContent = serverOffline && !editing ? "Run Studio to reconnect the wireless editor."
+    : editorError ? state.connectionError
+    : state.connecting ? "Loading the keys saved on your keyboard."
+    : state.locked ? "Unlock Studio on the keyboard to load its keys."
+    : editing ? "Apply changes, then save to keep them after restart."
+    : wireless && bluetooth.editorAvailable ? "Load your saved keys and edit wirelessly."
+    : "Open the editor over Bluetooth or USB to change keys.";
+  if (!serialSupported && !bluetooth.editorAvailable && !serverOffline) $("editor-help").textContent = "Use Chrome or Edge for USB editing on this platform.";
   renderWorkspace();
 }
 
@@ -2240,7 +2305,8 @@ function batteryCell(side, level, power, stale) {
   cell.dataset.level = level == null ? "unknown" : level <= 10 ? "critical" : level <= 20 ? "low" : "ok";
   const label = document.createElement("span");
   label.className = "side";
-  label.textContent = side === "left" ? "Left half" : side === "right" ? "Right half" : side;
+  label.textContent = (side === "left" ? "Left half" : side === "right" ? "Right half" : side)
+    + (level != null && level <= 10 ? " · Critical" : level != null && level <= 20 ? " · Low" : "");
   const gauge = document.createElement("span");
   gauge.className = "gauge";
   gauge.setAttribute("aria-hidden", "true");
@@ -2252,8 +2318,8 @@ function batteryCell(side, level, power, stale) {
   const source = document.createElement("span");
   source.className = "power-source";
   source.dataset.powered = String(power?.usbPowered === true && !stale);
-  const status = power?.charging === true ? "Charging" : power?.usbPowered === true ? "⚡ USB powered"
-    : power?.usbPowered === false ? "On battery" : "Power info unavailable";
+  const status = power?.charging === true ? "Charging" : power?.usbPowered === true ? "USB powered"
+    : power?.usbPowered === false ? "On battery" : "Power unknown";
   source.textContent = stale && power?.usbPowered != null ? `Last: ${status}` : status;
   source.title = power?.usbPowered == null ? "No recent power report from this half. Update both halves' firmware, or wake and reconnect the right half."
     : "USB power detection. The controller cannot distinguish active charging from a full battery.";
@@ -2283,19 +2349,19 @@ function renderBattery(report) {
   const sides = [...new Set(["left", "right", ...levels.keys()])].sort((a, b) => order(a) - order(b));
   for (const side of sides) el.append(batteryCell(side, levels.get(side), power?.[side], status !== "on"));
   const summary = sides
-    .map((side) => `${side} ${levels.get(side) == null ? "\u2014" : `${levels.get(side)}%`}`)
+    .map((side) => `${side} ${levels.get(side) == null ? "unavailable" : `${levels.get(side)}%`}, ${power?.[side]?.usbPowered === true ? "USB powered" : power?.[side]?.usbPowered === false ? "on battery" : "power unknown"}`)
     .join(", ");
   el.title = status === "on"
     ? `${name || "Keyboard"}: ${summary}. Click to refresh.`
     : `${why}. Last seen: ${summary}`;
   el.setAttribute("aria-label", `${el.title} Refresh battery levels.`);
   const seen = updatedAt ? new Date(updatedAt * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  $("battery-note").textContent = status === "on"
+  $("battery-note").textContent = report.serverUnavailable ? "Start Studio to refresh connection and battery status." : status === "on"
     ? reason || (levels.get("left") == null && levels.get("right") == null ? "Waiting for battery readings."
       : levels.get("right") == null ? "Waiting for the right half’s battery reading."
       : levels.get("left") == null ? "Waiting for the left half’s battery reading."
-      : !Object.keys(power ?? {}).length ? "Battery levels are live. Power info needs a firmware update."
-      : "Updates automatically · click to refresh")
+      : !Object.keys(power ?? {}).length ? "Live levels · update firmware for power info."
+      : "Live · updates every 5 seconds")
     : levels.size ? `Last known charge${seen ? ` at ${seen}` : ""} · ${status === "away" || status === "bluetooth-off" ? "keyboard offline" : "Bluetooth status unavailable"}` : "Battery readings appear when Bluetooth connects.";
   renderDevice();
   if (changed && !client.connected) renderInspector();
@@ -2517,7 +2583,12 @@ client.addEventListener("notification", (event) => {
 
 // The board is sized from its column, which also changes when the inspector
 // wraps below it or a scrollbar appears, not only when the window resizes.
-new ResizeObserver(() => fitBoard()).observe(document.querySelector(".stage"));
+{
+  const fitter = new ResizeObserver(() => fitBoard());
+  fitter.observe(document.querySelector(".stage"));
+  // The free height also changes inside the stage: notices, the key test.
+  fitter.observe(document.querySelector(".board-fit"));
+}
 new ResizeObserver(([entry]) => {
   const height = `${entry.target.offsetHeight}px`;
   if (document.documentElement.style.getPropertyValue("--topbar-h") !== height) document.documentElement.style.setProperty("--topbar-h", height);

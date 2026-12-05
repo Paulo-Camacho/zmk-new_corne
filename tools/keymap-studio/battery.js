@@ -33,12 +33,12 @@ export class BatteryMonitor {
         ? await response.json()
         : { state: "error", reason: `server answered ${response.status}` };
     } catch {
-      report = { state: "error", reason: "the Keymap Studio server is not reachable" };
+      report = { state: "error", reason: "the Keymap Studio server is not reachable", serverUnavailable: true };
     }
     const levels = new Map(Object.entries(report.levels ?? {}));
     const state = report.state ?? "error";
     this.onChange({ state, name: report.name ?? "", levels, reason: report.reason ?? "", updatedAt: report.updatedAt ?? null,
-      editorAvailable: report.bluetoothEditor === true, power: report.power ?? {} });
+      editorAvailable: report.bluetoothEditor === true, power: report.power ?? {}, serverUnavailable: report.serverUnavailable === true });
     const early = (state === "starting" || state === "searching") && levels.size === 0;
     this.timer = setTimeout(() => this.poll(), early ? POLL_EARLY_MS : POLL_MS);
   }
